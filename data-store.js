@@ -39,6 +39,19 @@
       .replace(/有限责任公司|股份有限公司|有限公司|集团|公司/g, "");
   }
 
+  function inferRegion(address, explicitRegion = "") {
+    const manual = safeText(explicitRegion);
+    if (manual) return manual;
+    const clean = safeText(address);
+    if (!clean) return "未分组";
+    const suffixes = ["村", "社区", "街道", "镇", "乡", "县", "区", "市"];
+    for (const suffix of suffixes) {
+      const index = clean.indexOf(suffix);
+      if (index >= 0) return clean.slice(0, index + suffix.length);
+    }
+    return clean.slice(0, 12);
+  }
+
   function levenshtein(left, right) {
     const a = [...normalizeName(left)];
     const b = [...normalizeName(right)];
@@ -296,10 +309,12 @@
     const name = safeText(input.name) || "散客";
     const phone = safeText(input.phone);
     const address = safeText(input.address);
+    const region = safeText(input.region);
     const existing = await findCustomer(name, phone, address);
     if (existing) {
       existing.phone = existing.phone || phone;
       existing.address = existing.address || address;
+      existing.region = existing.region || region || inferRegion(existing.address);
       existing.aliases = appendAlias(existing.aliases, name);
       existing.updatedAt = nowISO();
       await putRecord("customers", existing);
@@ -311,6 +326,7 @@
       normalizedName: normalizeName(name),
       phone,
       address,
+      region: region || inferRegion(address),
       aliases: uniqueStrings([name]),
       createdAt: now,
       updatedAt: now
@@ -544,6 +560,7 @@
         name: customer.name,
         phone: customer.phone,
         address: customer.address,
+        region: inferRegion(customer.address, customer.region),
         aliases: customer.aliases || [],
         totalSpent: roundMoney(customerSales.reduce((sum, sale) => sum + num(sale.total), 0)),
         saleCount: customerSales.length,
@@ -552,6 +569,43 @@
         balance: roundMoney(Math.max(0, creditTotal - paidTotal))
       };
     }).sort((a, b) => a.id - b.id);
+  }
+
+  function buildRegionGroups(customerBalances) {
+    const groups = new Map();
+    customerBalances.forEach(customer => {
+      const region = inferRegion(customer.address, customer.region);
+      if (!groups.has(region)) {
+        groups.set(region, {
+          region,
+          customerCount: 0,
+          totalSpent: 0,
+          creditTotal: 0,
+          paidTotal: 0,
+          balance: 0,
+          customers: []
+        });
+      }
+      const group = groups.get(region);
+      group.customerCount += 1;
+      group.totalSpent += customer.totalSpent;
+      group.creditTotal += customer.creditTotal;
+      group.paidTotal += customer.paidTotal;
+      group.balance += customer.balance;
+      group.customers.push(customer);
+    });
+    return [...groups.values()].map(group => ({
+      ...group,
+      totalSpent: roundMoney(group.totalSpent),
+      creditTotal: roundMoney(group.creditTotal),
+      paidTotal: roundMoney(group.paidTotal),
+      balance: roundMoney(group.balance),
+      customers: group.customers.sort((a, b) => b.balance - a.balance || b.totalSpent - a.totalSpent)
+    })).sort((a, b) =>
+      b.balance - a.balance ||
+      b.customerCount - a.customerCount ||
+      a.region.localeCompare(b.region, "zh-CN")
+    );
   }
 
   function queryRecords({ purchases, sales, repayments, customers, brands }, filters = {}) {
@@ -708,6 +762,7 @@
       },
       products: inventory,
       customers: customerBalances,
+      regions: buildRegionGroups(customerBalances),
       brands: brandData,
       recent: records.slice(0, 8),
       records,
@@ -742,7 +797,8 @@
           ...record,
           customer_name: record.customerName || customer.name,
           phone: customer.phone || "",
-          address: customer.address || ""
+          address: customer.address || "",
+          region: inferRegion(customer.address, customer.region)
         },
         items: (record.items || []).map((item, index) => ({
           id: index + 1,
@@ -867,6 +923,7 @@
     primary.aliases = uniqueStrings([...(primary.aliases || []), secondary.name, ...(secondary.aliases || [])]);
     primary.phone = primary.phone || secondary.phone;
     primary.address = primary.address || secondary.address;
+    primary.region = primary.region || secondary.region;
     primary.updatedAt = nowISO();
     await putRecord("customers", primary);
     const changedSales = sales.filter(item => item.customerId === secondary.id).map(item => ({
@@ -960,6 +1017,15 @@
       retainedSales: retainedSales.length,
       retainedRepayments: retainedRepayments.length
     };
+  }
+
+  async function updateCustomerRegion(id, region) {
+    const customer = await getById("customers", id);
+    if (!customer) throw new Error("客户不存在");
+    customer.region = safeText(region) || inferRegion(customer.address);
+    customer.updatedAt = nowISO();
+    await putRecord("customers", customer);
+    return customer.region;
   }
 
   async function deleteBrandCascade(id, options = {}) {
@@ -1330,7 +1396,7 @@
     const sectionValue = safeText(filters.sections);
     const sections = sectionValue
       ? sectionValue.split(",")
-      : ["purchase", "sale", "debt", "customer", "brand", "attachment"];
+      : ["purchase", "sale", "debt", "customer", "region", "brand", "attachment"];
     const from = safeText(filters.from) || "起始日期";
     const to = safeText(filters.to) || todayISO();
     const totalPurchases = roundMoney(purchaseRows.reduce((sum, item) => sum + num(item.amount), 0));
@@ -1418,8 +1484,41 @@
       });
     }
 
+    if (sections.includes("region")) {
+      body.push(wordParagraph("五、地区客户分组汇总", { bold: true, size: 30, color: "2F4A3B", pageBreakBefore: true, after: 180 }));
+      const regionGroups = buildRegionGroups(customerBalances);
+      body.push(wordTable(
+        ["地区", "客户数", "累计消费", "赊账总额", "已还金额", "剩余欠款"],
+        regionGroups.map(group => [
+          group.region,
+          String(group.customerCount),
+          `¥${group.totalSpent.toFixed(2)}`,
+          `¥${group.creditTotal.toFixed(2)}`,
+          `¥${group.paidTotal.toFixed(2)}`,
+          `¥${group.balance.toFixed(2)}`
+        ]),
+        [1700, 1000, 1700, 1700, 1700, 1700]
+      ));
+      regionGroups.forEach(group => {
+        body.push(wordParagraph(
+          `${group.region} · ${group.customerCount} 位客户 · 欠款 ¥${group.balance.toFixed(2)}`,
+          { bold: true, size: 22, color: "2F4A3B", before: 180, after: 80, keepNext: true }
+        ));
+        body.push(wordTable(
+          ["客户", "电话", "累计消费", "剩余欠款"],
+          group.customers.map(customer => [
+            customer.name,
+            customer.phone || "—",
+            `¥${customer.totalSpent.toFixed(2)}`,
+            `¥${customer.balance.toFixed(2)}`
+          ]),
+          [1800, 1700, 1900, 1900]
+        ));
+      });
+    }
+
     if (sections.includes("brand")) {
-      body.push(wordParagraph("五、各品牌进销存汇总", { bold: true, size: 30, color: "2F4A3B", pageBreakBefore: true, after: 180 }));
+      body.push(wordParagraph("六、各品牌进销存汇总", { bold: true, size: 30, color: "2F4A3B", pageBreakBefore: true, after: 180 }));
       const brandData = brands.map(brand => {
         const purchaseList = purchases.filter(item => item.brandId === brand.id);
         const saleItems = sales.flatMap(item => item.items || []).filter(item => item.brandId === brand.id);
@@ -1440,7 +1539,7 @@
         ]),
         [2200, 2200, 2200, 2200]
       ));
-      body.push(wordParagraph("六、货品实时库存明细", { bold: true, size: 28, color: "2F4A3B", before: 260, after: 150, keepNext: true }));
+      body.push(wordParagraph("七、货品实时库存明细", { bold: true, size: 28, color: "2F4A3B", before: 260, after: 150, keepNext: true }));
       body.push(wordTable(
         ["品牌", "货品", "规格", "进货", "出货", "剩余库存", "安全线"],
         inventory.map(row => [
@@ -1452,7 +1551,7 @@
     }
 
     if (sections.includes("attachment")) {
-      body.push(wordParagraph("七、图片凭证附件清单", { bold: true, size: 30, color: "2F4A3B", pageBreakBefore: true, after: 180 }));
+      body.push(wordParagraph("八、图片凭证附件清单", { bold: true, size: 30, color: "2F4A3B", pageBreakBefore: true, after: 180 }));
       const attachmentRows = [];
       purchases.forEach(record => {
         (record.attachments || []).forEach(file => attachmentRows.push({
@@ -1806,6 +1905,10 @@
           repayments: repayments.filter(item => item.customerId === customerId)
         }
       };
+    }
+    if (customerDetailMatch && method === "PUT") {
+      const region = await updateCustomerRegion(Number(customerDetailMatch[1]), body.region);
+      return { ok: true, region };
     }
     if (customerDetailMatch && method === "DELETE") {
       return { ok: true, impact: await deleteCustomerCascade(Number(customerDetailMatch[1])) };

@@ -83,6 +83,7 @@ const PAGE_META = {
   debts: { title: "欠款与还款", subtitle: "按客户查看累计赊账、已还金额与剩余欠款。", icon: "wallet", nav: "欠款管理" },
   ocr: { title: "拍照识单录入", subtitle: "可一次上传多张进货单、出货单或手写票据，识别后合并核对。", icon: "scan", nav: "识单录入" },
   customers: { title: "客户台账", subtitle: "客户姓名、电话与历史账目自动归集。", icon: "users", nav: "客户台账" },
+  regions: { title: "地区分组", subtitle: "按村庄、乡镇或社区查看客户分布、销售与欠款。", icon: "pin", nav: "地区分组" },
   brands: { title: "品牌与库存", subtitle: "同一品牌多写法自动合并，实时查看进销存。", icon: "tag", nav: "品牌台账" },
   records: { title: "流水查询", subtitle: "按日期、客户、品牌和结算方式检索全部经营记录。", icon: "search", nav: "记录查询" },
   export: { title: "Word 导出中心", subtitle: "生成可打印、可存档的完整进销存 Word 台账。", icon: "fileText", nav: "台账导出" }
@@ -90,7 +91,7 @@ const PAGE_META = {
 
 const NAV_GROUPS = [
   { label: "业务办理", pages: ["dashboard", "purchase", "sale", "debts"] },
-  { label: "台账管理", pages: ["ocr", "customers", "brands", "records"] },
+  { label: "台账管理", pages: ["ocr", "customers", "regions", "brands", "records"] },
   { label: "数据中心", pages: ["export"] }
 ];
 
@@ -321,6 +322,7 @@ function renderCurrentPage() {
     debts: renderDebtsPage,
     ocr: renderOcrPage,
     customers: renderCustomersPage,
+    regions: renderRegionsPage,
     brands: renderBrandsPage,
     records: renderRecordsPage,
     export: renderExportPage,
@@ -521,8 +523,17 @@ function supplierOptions() {
 
 function customerOptions() {
   return state.snapshot.customers.map(customer =>
-    `<option value="${escapeHtml(customer.name)}" label="${escapeHtml(customer.phone || "无电话")} ${customer.balance ? `· 欠款 ${formatMoney(customer.balance)}` : ""}"></option>`
+    `<option value="${escapeHtml(customer.name)}" label="${escapeHtml(customer.region || "未分组")} · ${escapeHtml(customer.phone || "无电话")} ${customer.balance ? `· 欠款 ${formatMoney(customer.balance)}` : ""}"></option>`
   ).join("");
+}
+
+function regionOptions() {
+  return [...new Set([
+    ...(state.snapshot.regions || []).map(group => group.region),
+    ...state.snapshot.customers.map(customer => customer.region).filter(Boolean)
+  ])].sort((a, b) => a.localeCompare(b, "zh-CN"))
+    .map(region => `<option value="${escapeHtml(region)}"></option>`)
+    .join("");
 }
 
 function renderUploader(id, label = "上传单据或送货照片") {
@@ -760,10 +771,17 @@ function renderSalePage() {
                 <input class="input" name="date" type="date" value="${today()}" required />
               </label>
             </div>
-            <label class="field mt-8">
-              <span class="field-label">客户地址 / 备注称呼 <span class="field-extra">选填</span></span>
-              <input class="input" name="customerAddress" placeholder="例如：王庄村东头、陈庄家庭农场" />
-            </label>
+            <div class="form-grid mt-8">
+              <label class="field">
+                <span class="field-label">地区分组 <span class="field-extra">留空自动识别</span></span>
+                <input class="input" name="customerRegion" list="regionList" placeholder="例如：王庄村、刘楼村" />
+                <datalist id="regionList">${regionOptions()}</datalist>
+              </label>
+              <label class="field">
+                <span class="field-label">客户地址 / 备注称呼 <span class="field-extra">选填</span></span>
+                <input class="input" name="customerAddress" placeholder="例如：王庄村东头、陈庄家庭农场" />
+              </label>
+            </div>
           </div>
 
           <div class="form-section">
@@ -1039,7 +1057,7 @@ async function openCustomerDetail(customerId) {
           <span class="avatar ${avatarClass(customer.id)}" style="width:42px;height:42px">${escapeHtml(initialOf(customer.name))}</span>
           <div>
             <h2 class="modal-title">${escapeHtml(customer.name)}</h2>
-            <p class="modal-subtitle">${escapeHtml(customer.phone || "未登记电话")} · ${escapeHtml(customer.address || "未登记地址")}</p>
+            <p class="modal-subtitle">${escapeHtml(customer.region || "未分组")} · ${escapeHtml(customer.phone || "未登记电话")} · ${escapeHtml(customer.address || "未登记地址")}</p>
           </div>
         </div>
         <button class="icon-button" data-close-modal aria-label="关闭">${icon("x", 18)}</button>
@@ -1052,6 +1070,7 @@ async function openCustomerDetail(customerId) {
           <div class="detail-stat"><span>累计已还</span><strong>${formatMoney(customer.paidTotal)}</strong></div>
         </div>
         <div style="display:flex;gap:8px;margin-top:14px">
+          <button class="button" style="flex:1" data-edit-region="${customer.id}">${icon("pin", 14)}调整地区</button>
           <button class="button" style="flex:1" data-sale-customer="${customer.id}">${icon("arrowUp", 14)}记一笔销售</button>
           ${customer.balance > 0 ? `<button class="button primary" style="flex:1" data-repayment-customer="${customer.id}">${icon("banknote", 14)}登记还款</button>` : ""}
         </div>
@@ -1170,12 +1189,12 @@ function renderCustomersPage() {
     </div>
     <div class="customer-grid" id="customerGrid">
       ${customers.map(customer => `
-        <article class="customer-card" data-customer-detail="${customer.id}" data-search="${escapeHtml(`${customer.name} ${customer.phone} ${customer.address}`.toLowerCase())}">
+        <article class="customer-card" data-customer-detail="${customer.id}" data-search="${escapeHtml(`${customer.name} ${customer.phone} ${customer.address} ${customer.region}`.toLowerCase())}">
           <div class="customer-card-head">
             <span class="avatar ${avatarClass(customer.id)}">${escapeHtml(initialOf(customer.name))}</span>
             <span class="row-main">
               <span class="customer-name">${escapeHtml(customer.name)}</span>
-              <span class="customer-meta">${escapeHtml(customer.phone || "未登记电话")} · ${escapeHtml(customer.address || "未登记地址")}</span>
+              <span class="customer-meta">${escapeHtml(customer.region || "未分组")} · ${escapeHtml(customer.phone || "未登记电话")} · ${escapeHtml(customer.address || "未登记地址")}</span>
             </span>
             <span class="icon-button" style="pointer-events:none">${icon("chevronRight", 15)}</span>
             <button class="icon-button danger" type="button" data-delete-customer="${customer.id}" title="删除客户信息">${icon("trash", 14)}</button>
@@ -1192,6 +1211,128 @@ function renderCustomersPage() {
       `).join("")}
     </div>
   `;
+}
+
+function renderRegionsPage() {
+  const regions = state.snapshot.regions || [];
+  const totalCustomers = state.snapshot.customers.length;
+  const totalDebt = state.snapshot.stats.totalDebt;
+  return `
+    ${renderPageHeader(
+      "台账管理",
+      PAGE_META.regions.title,
+      PAGE_META.regions.subtitle,
+      `<button class="button" data-page="customers">${icon("users", 15)}查看客户台账</button>
+       <button class="button primary" data-page="sale">${icon("plus", 15)}新增销售</button>`
+    )}
+    <div class="stat-strip">
+      <div class="mini-stat"><span>地区分组</span><strong>${regions.length}</strong></div>
+      <div class="mini-stat"><span>已归档客户</span><strong>${totalCustomers}</strong></div>
+      <div class="mini-stat"><span>全部地区欠款</span><strong class="text-danger">${formatMoney(totalDebt)}</strong></div>
+    </div>
+    <div class="toolbar">
+      <label class="toolbar-search">
+        <span class="toolbar-search-icon">${icon("search", 15)}</span>
+        <input class="input" id="regionSearch" type="search" placeholder="搜索地区、客户姓名或电话" />
+      </label>
+      <span class="tag">${icon("pin", 11)}客户地区自动从地址识别</span>
+    </div>
+    <div class="brand-grid" id="regionGrid">
+      ${regions.length ? regions.map(group => `
+        <article class="brand-card" data-region-card data-search="${escapeHtml(`${group.region} ${group.customers.map(customer => `${customer.name} ${customer.phone}`).join(" ")}`.toLowerCase())}">
+          <div class="brand-card-head">
+            <span class="brand-symbol">${icon("pin", 18)}</span>
+            <span class="row-main">
+              <span class="brand-name-lg">${escapeHtml(group.region)}</span>
+              <span class="brand-alias">${group.customerCount} 位客户 · 欠款 ${formatMoney(group.balance)}</span>
+            </span>
+            <span class="tag ${group.balance > 0 ? "amber" : ""}">${group.balance > 0 ? "有待结清" : "已结清"}</span>
+          </div>
+          <div class="brand-card-body">
+            <div class="brand-stat"><span>累计销售</span><strong>${formatMoney(group.totalSpent)}</strong></div>
+            <div class="brand-stat"><span>累计赊账</span><strong>${formatMoney(group.creditTotal)}</strong></div>
+            <div class="brand-stat"><span>已还金额</span><strong class="text-green">${formatMoney(group.paidTotal)}</strong></div>
+            <div class="brand-stat"><span>剩余欠款</span><strong class="${group.balance > 0 ? "amber" : ""}">${formatMoney(group.balance)}</strong></div>
+          </div>
+          <div class="region-customer-list">
+            ${group.customers.map(customer => `
+              <div class="region-customer-row">
+                <button type="button" class="region-customer-main" data-customer-detail="${customer.id}">
+                  <span class="avatar ${avatarClass(customer.id)}">${escapeHtml(initialOf(customer.name))}</span>
+                  <span class="row-main">
+                    <span class="row-title">${escapeHtml(customer.name)}</span>
+                    <span class="row-meta">${escapeHtml(customer.phone || "未登记电话")} · ${customer.saleCount} 笔销售</span>
+                  </span>
+                  <span class="row-value ${customer.balance === 0 ? "text-green" : ""}">${formatMoney(customer.balance)}</span>
+                </button>
+                <button type="button" class="icon-button" data-edit-region="${customer.id}" title="调整客户地区">${icon("edit", 13)}</button>
+              </div>
+            `).join("")}
+          </div>
+        </article>
+      `).join("") : `
+        <div class="card" style="grid-column:1/-1">
+          <div class="empty-state">
+            <div class="empty-icon">${icon("pin", 22)}</div>
+            <strong>还没有地区分组</strong>
+            <p>新增销售时填写客户地址，系统会自动按村庄、乡镇或社区分组。</p>
+            <button class="button primary" data-page="sale">${icon("plus", 14)}新增销售</button>
+          </div>
+        </div>
+      `}
+    </div>
+    <section class="helper-item mt-16">
+      ${icon("sparkles", 14)}
+      <span>系统优先使用现成地址中的“村、社区、街道、镇、乡”等关键词自动识别地区；如果地址不够明确，可在客户右侧点击编辑按钮手动调整。</span>
+    </section>
+  `;
+}
+
+function openRegionEditor(customerId) {
+  const customer = state.snapshot.customers.find(item => item.id === Number(customerId));
+  if (!customer) {
+    toast("客户不存在", "error");
+    return;
+  }
+  const regions = [...new Set((state.snapshot.regions || []).map(item => item.region))];
+  openModal(`
+    <div class="modal-header">
+      <div><h2 class="modal-title">调整客户地区</h2><p class="modal-subtitle">${escapeHtml(customer.name)} · ${escapeHtml(customer.address || "未登记地址")}</p></div>
+      <button class="icon-button" data-close-modal>${icon("x", 18)}</button>
+    </div>
+    <form id="regionEditForm">
+      <div class="modal-body">
+        <label class="field">
+          <span class="field-label">地区名称 <span class="required">*</span></span>
+          <input class="input" name="region" list="regionList" value="${escapeHtml(customer.region || "")}" placeholder="例如：王庄村、刘楼村、城关镇" required />
+          <datalist id="regionList">${regions.map(region => `<option value="${escapeHtml(region)}"></option>`).join("")}</datalist>
+        </label>
+        <div class="helper-item mt-8">${icon("pin", 14)}<span>手动调整后，客户会立即移动到对应地区分组。留空时系统会根据地址重新识别。</span></div>
+      </div>
+      <div class="modal-footer">
+        <button class="button" type="button" data-close-modal>取消</button>
+        <button class="button primary" type="submit">${icon("check", 14)}保存地区</button>
+      </div>
+    </form>
+  `);
+  document.getElementById("regionEditForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const submit = event.currentTarget.querySelector('[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api(`/api/customers/${customer.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ region: form.get("region") })
+      });
+      closeModal();
+      await loadSnapshot({ quiet: true });
+      toast("客户地区已更新");
+    } catch (error) {
+      submit.disabled = false;
+      toast(error.message, "error");
+    }
+  });
 }
 
 function openMergeModal(type) {
@@ -1885,6 +2026,7 @@ function renderExportPage() {
             ${renderExportOption("sale", "全部销售出货台账", `当前共 ${sales.length} 笔销售记录`, true)}
             ${renderExportOption("debt", "客户欠款汇总表", `当前欠款 ${formatMoney(totalDebt)}`, true)}
             ${renderExportOption("customer", "每个客户独立欠款清单", "包含赊账与还款明细", true)}
+            ${renderExportOption("region", "地区客户分组汇总", `共 ${state.snapshot.regions?.length || 0} 个地区分组`, true)}
             ${renderExportOption("brand", "品牌进销存与库存汇总", `共 ${state.snapshot.brands.length} 个品牌`, true)}
             ${renderExportOption("attachment", "图片凭证附件清单", "包含单据日期、业务编号与文件路径", true)}
           </div>
@@ -1930,7 +2072,13 @@ function renderExportPage() {
                 </div>
               </div>
               <div class="paper-section">
-                <h3>四、品牌进销存汇总 <span>${state.snapshot.brands.length} 个品牌</span></h3>
+                <h3>四、地区客户分组汇总 <span>${state.snapshot.regions?.length || 0} 个地区</span></h3>
+                <div class="paper-lines">
+                  ${(state.snapshot.regions || []).slice(0, 4).map(group => `<div class="paper-line"><span>${escapeHtml(group.region)} · ${group.customerCount} 位客户</span><span>欠款 ${formatMoney(group.balance)}</span></div>`).join("")}
+                </div>
+              </div>
+              <div class="paper-section">
+                <h3>五、品牌进销存汇总 <span>${state.snapshot.brands.length} 个品牌</span></h3>
                 <div class="paper-lines">
                   ${state.snapshot.brands.slice(0, 4).map(brand => `<div class="paper-line"><span>${escapeHtml(brand.name)}</span><span>销售 ${formatMoney(brand.saleAmount)} · 库存 ${brand.stock}</span></div>`).join("")}
                 </div>
@@ -2145,6 +2293,7 @@ function bindSalePage() {
     if (match) {
       form.customerName.value = match.name;
       form.customerAddress.value = form.customerAddress.value || match.address;
+      form.customerRegion.value = form.customerRegion.value || match.region;
     }
     updateCustomerMatch();
   });
@@ -2180,7 +2329,8 @@ function bindSalePage() {
           customer: {
             name: form.customerName.value,
             phone: form.customerPhone.value,
-            address: form.customerAddress.value
+            address: form.customerAddress.value,
+            region: form.customerRegion.value
           },
           paymentType: form.querySelector('[name="paymentType"]:checked').value,
           items,
@@ -2219,6 +2369,17 @@ function bindCustomersPage() {
   input.addEventListener("input", debounce(() => {
     const keyword = input.value.trim().toLowerCase();
     document.querySelectorAll("[data-search]").forEach(card => {
+      card.hidden = keyword && !card.dataset.search.includes(keyword);
+    });
+  }, 120));
+}
+
+function bindRegionsPage() {
+  const input = document.getElementById("regionSearch");
+  if (!input) return;
+  input.addEventListener("input", debounce(() => {
+    const keyword = input.value.trim().toLowerCase();
+    document.querySelectorAll("[data-region-card]").forEach(card => {
       card.hidden = keyword && !card.dataset.search.includes(keyword);
     });
   }, 120));
@@ -2478,7 +2639,7 @@ function getExportParams(sectionsOverride = null) {
   } else {
     params.set("from", "");
     params.set("to", today());
-    params.set("sections", sectionsOverride || "purchase,sale,debt,customer,brand,attachment");
+    params.set("sections", sectionsOverride || "purchase,sale,debt,customer,region,brand,attachment");
   }
   if (state.page === "records") {
     params.set("keyword", state.filters.keyword || "");
@@ -2509,6 +2670,7 @@ function bindPageEvents(page) {
   if (page === "sale") bindSalePage();
   if (page === "debts") bindDebtsPage();
   if (page === "customers") bindCustomersPage();
+  if (page === "regions") bindRegionsPage();
   if (page === "brands") bindBrandsPage();
   if (page === "records") bindRecordsPage();
   if (page === "ocr") bindOcrPage();
@@ -2664,7 +2826,11 @@ async function openEditRecord(type, id) {
               <label class="field"><span class="field-label">电话</span><input class="input" name="customerPhone" value="${escapeHtml(record.phone || "")}" /></label>
               <label class="field"><span class="field-label">日期</span><input class="input" type="date" name="date" value="${escapeHtml(record.date)}" required /></label>
             </div>
-            <label class="field mt-8"><span class="field-label">地址</span><input class="input" name="customerAddress" value="${escapeHtml(record.address || "")}" /></label>
+            <div class="form-grid mt-8">
+              <label class="field"><span class="field-label">地区分组</span><input class="input" name="customerRegion" list="editRegionList" value="${escapeHtml(record.region || "")}" /></label>
+              <label class="field"><span class="field-label">地址</span><input class="input" name="customerAddress" value="${escapeHtml(record.address || "")}" /></label>
+            </div>
+            <datalist id="editRegionList">${regionOptions()}</datalist>
             <div class="detail-section-title"><span>货品明细</span><button class="button small" type="button" data-edit-add-item>${icon("plus", 13)}添加货品</button></div>
             <datalist id="editBrandList">${brandOptions()}</datalist>
             <datalist id="editProductList">${productOptions()}</datalist>
@@ -2739,7 +2905,8 @@ async function openEditRecord(type, id) {
               customer: {
                 name: form.customerName.value,
                 phone: form.customerPhone.value,
-                address: form.customerAddress.value
+                address: form.customerAddress.value,
+                region: form.customerRegion.value
               },
               paymentType: form.querySelector('[name="paymentType"]:checked').value,
               items,
@@ -3103,6 +3270,7 @@ function fillSaleCustomer(customerId) {
     form.customerName.value = customer.name;
     form.customerPhone.value = customer.phone;
     form.customerAddress.value = customer.address;
+    form.customerRegion.value = customer.region;
     updateCustomerMatch();
     form.customerName.focus();
   }, 50);
@@ -3157,6 +3325,13 @@ function bindGlobalEvents() {
     if (deleteBrandButton) {
       event.stopPropagation();
       deleteBrandInfo(Number(deleteBrandButton.dataset.deleteBrand));
+      return;
+    }
+
+    const editRegionButton = event.target.closest("[data-edit-region]");
+    if (editRegionButton) {
+      event.stopPropagation();
+      openRegionEditor(Number(editRegionButton.dataset.editRegion));
       return;
     }
 
