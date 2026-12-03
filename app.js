@@ -528,7 +528,7 @@ function customerOptions() {
 function renderUploader(id, label = "上传单据或送货照片") {
   return `
     <div class="upload-box" data-upload-box="${id}">
-      <input type="file" accept="image/*" capture="environment" multiple data-upload-input="${id}" />
+      <input type="file" accept="image/*" multiple data-upload-input="${id}" />
       <div>
         <span class="upload-icon">${icon("camera", 18)}</span>
         <strong>${escapeHtml(label)}</strong>
@@ -1438,12 +1438,12 @@ function renderOcrPage() {
             </div>
           ` : `
             <label class="ocr-dropzone" data-ocr-drop>
-              <input type="file" accept="image/*" capture="environment" id="ocrFileInput" />
+              <input type="file" accept="image/*" id="ocrFileInput" />
               <div>
                 <span class="ocr-drop-icon">${icon("scan", 26)}</span>
                 <h3>拍照或拖入单据</h3>
                 <p>支持进货单、销售单、手写账单和付款票据。照片仅保存在本机，不会上传第三方。</p>
-                <span class="button amber">${icon("camera", 15)}选择照片</span>
+                <span class="button amber">${icon("camera", 15)}选择照片或拍照</span>
               </div>
             </label>
           `}
