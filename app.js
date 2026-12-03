@@ -1482,7 +1482,7 @@ function renderOcrPage() {
           </div>
           <div class="card-body">
             ${ocr.processing ? `
-              <div class="empty-state"><div class="empty-icon"><span class="loading-ring"></span></div><strong>正在识别单据</strong><p>本机 OCR 正在提取文字，通常需要几秒钟。</p></div>
+              <div class="empty-state"><div class="empty-icon"><span class="loading-ring"></span></div><strong>正在识别单据</strong><p id="ocrProgressText">正在加载本地中文识别组件...</p></div>
             ` : ocr.text ? `
               ${ocr.warning ? `<div class="helper-item" style="margin-bottom:10px">${icon("alert", 13)}<span>${escapeHtml(ocr.warning)}</span></div>` : ""}
               <label class="field">
@@ -1531,7 +1531,12 @@ function renderOcrPage() {
 }
 
 function parseOcrText(text) {
-  const normalized = String(text || "").replace(/\r/g, "");
+  const normalized = String(text || "")
+    .replace(/\r/g, "")
+    .replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/g, "$1")
+    .replace(/(\d)[ \t]*([年月日])/g, "$1$2")
+    .replace(/([年月日])[ \t]*(\d)/g, "$1$2")
+    .replace(/[ \t]+:/g, ":");
   const lines = normalized.split("\n").map(line => line.trim()).filter(Boolean);
   const knownBrandNames = [...new Set(state.snapshot.brands.flatMap(brand => [brand.name, ...brand.aliases]))];
   const dateMatch = normalized.match(/(20\d{2})[年\/\-.](\d{1,2})[月\/\-.](\d{1,2})/);
@@ -1555,7 +1560,7 @@ function parseOcrText(text) {
       return match ? Number(match[1]) : null;
     }).filter(value => value !== null);
     const quantities = quantityPart.map(line => {
-      const match = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|kg|公斤)/i);
+      const match = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/i);
       return match ? { value: Number(match[1]), unit: match[2] } : null;
     }).filter(Boolean);
     const prices = parsePartNumbers(pricePart);
@@ -1587,11 +1592,12 @@ function parseOcrText(text) {
     }
   }
 
+  const parsedTableRows = rows.length > 0;
   lines.forEach((line, index) => {
     if (ignored.test(line) || line.length < 3) return;
-    if (rows.length && ![productHeader, quantityHeader, priceHeader, amountHeader].includes(index)) return;
+    if (parsedTableRows && ![productHeader, quantityHeader, priceHeader, amountHeader].includes(index)) return;
     const brandName = knownBrandNames.find(name => line.includes(name)) || "";
-    const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|kg|公斤)/i);
+    const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/i);
     const numbers = [...line.matchAll(/(?<![\d.])(\d+(?:\.\d{1,2})?)(?![\d.])/g)].map(match => Number(match[1]));
     if (!brandName && !/肥|药|种|剂|唑|醇|丹|磷|钾|菌|素|膜|肥|除草|杀虫|杀菌/.test(line)) return;
     let quantity = unitMatch ? Number(unitMatch[1]) : numbers.find(value => value > 0 && value < 1000 && Number.isInteger(value)) || 1;
@@ -1606,8 +1612,8 @@ function parseOcrText(text) {
     let productName = line
       .replace(/20\d{2}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?/g, "")
       .replace(/1[3-9]\d{9}/g, "")
-      .replace(/(?:单价|金额|数量|合计|小计)[：:\s]*\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|kg|公斤)?/g, "")
-      .replace(/\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|kg|公斤)/gi, "")
+      .replace(/(?:单价|金额|数量|合计|小计)[：:\s]*\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)?/g, "")
+      .replace(/\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/gi, "")
       .replace(brandName, "")
       .replace(/[x×*]\s*\d+(?:\.\d+)?/gi, "")
       .replace(/[：:，,|]/g, " ")
@@ -2158,6 +2164,13 @@ async function recognizeOcr() {
   }
   state.ocr.processing = true;
   renderCurrentPage();
+  const progressListener = event => {
+    const text = document.getElementById("ocrProgressText");
+    if (!text) return;
+    const percent = Math.round((event.detail?.progress || 0) * 100);
+    text.textContent = `${event.detail?.status || "正在识别单据"}${percent ? ` · ${percent}%` : ""}`;
+  };
+  window.addEventListener("ocr-progress", progressListener);
   try {
     const response = await api("/api/ocr", {
       method: "POST",
@@ -2173,6 +2186,8 @@ async function recognizeOcr() {
     state.ocr.processing = false;
     renderCurrentPage();
     toast(error.message, "error");
+  } finally {
+    window.removeEventListener("ocr-progress", progressListener);
   }
 }
 

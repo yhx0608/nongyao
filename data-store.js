@@ -1034,7 +1034,23 @@
     }
     try {
       const module = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js");
-      const worker = await module.createWorker("chi_sim+eng", 1);
+      const tesseract = module.default || module;
+      if (typeof tesseract.createWorker !== "function") {
+        throw new Error("OCR 模块导出格式不正确");
+      }
+      const worker = await tesseract.createWorker("chi_sim", tesseract.OEM?.LSTM_ONLY ?? 1, {
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/",
+        langPath: "https://tessdata.projectnaptha.com/4.0.0",
+        logger: progress => {
+          window.dispatchEvent(new CustomEvent("ocr-progress", {
+            detail: {
+              status: progress.status || "正在识别",
+              progress: Number(progress.progress || 0)
+            }
+          }));
+        }
+      });
       const result = await worker.recognize(dataUrl);
       await worker.terminate();
       const text = result?.data?.text || "";
