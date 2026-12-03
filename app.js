@@ -1479,7 +1479,7 @@ function renderOcrPage() {
           ` : ""}
           <div class="helper-item mt-16">
             ${icon("shield", 14)}
-            <span>照片在本机识别且不会上传。首次使用需加载中文 OCR 模型，之后同一页面可复用引擎连续识别多张。</span>
+            <span>照片在本机识别且不会上传。首次使用约需 10–30 秒加载中文模型，之后同一浏览器会缓存，连续识别多张明显更快。</span>
             <button class="button small" type="button" data-action="manual-ocr">${icon("fileText", 13)}粘贴文字识别</button>
           </div>
         </div>
