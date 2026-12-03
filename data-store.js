@@ -1016,31 +1016,38 @@
     };
   }
 
-  let ocrWorkerPromise = null;
+  const ocrWorkerPromises = { normal: null, high: null };
 
-  function optimizeOcrImage(dataUrl) {
+  function optimizeOcrImage(dataUrl, highAccuracy = false) {
     return new Promise((resolve, reject) => {
       const image = new Image();
       image.onerror = () => reject(new Error("照片解析失败"));
       image.onload = () => {
-        const maxDimension = 2600;
-        const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+        const maxDimension = highAccuracy ? 3600 : 2600;
+        const minWidth = highAccuracy ? 1600 : 1200;
+        const fitScale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+        const enhanceScale = Math.min(maxDimension / Math.max(image.width, image.height), minWidth / image.width);
+        const scale = Math.max(fitScale, Math.min(1.5, enhanceScale));
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.round(image.width * scale));
         canvas.height = Math.max(1, Math.round(image.height * scale));
         const context = canvas.getContext("2d", { alpha: false });
         context.fillStyle = "#ffffff";
         context.fillRect(0, 0, canvas.width, canvas.height);
+        context.filter = highAccuracy
+          ? "grayscale(1) contrast(1.22) brightness(1.04)"
+          : "grayscale(1) contrast(1.12) brightness(1.03)";
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", 0.92));
+        resolve(canvas.toDataURL("image/jpeg", highAccuracy ? 0.97 : 0.94));
       };
       image.src = dataUrl;
     });
   }
 
-  async function getOcrWorker() {
-    if (ocrWorkerPromise) return ocrWorkerPromise;
-    ocrWorkerPromise = (async () => {
+  async function getOcrWorker(highAccuracy = false) {
+    const workerKey = highAccuracy ? "high" : "normal";
+    if (ocrWorkerPromises[workerKey]) return ocrWorkerPromises[workerKey];
+    ocrWorkerPromises[workerKey] = (async () => {
       const logger = progress => {
         window.dispatchEvent(new CustomEvent("ocr-progress", {
           detail: {
@@ -1067,7 +1074,9 @@
           moduleUrl: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
           workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
           corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
-          langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int"
+          langPath: highAccuracy
+            ? "https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/4.0.0"
+            : "https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int"
         });
       } catch {
         if (window.location.protocol === "file:") throw new Error("本地 OCR 组件加载失败");
@@ -1080,17 +1089,18 @@
         });
       }
     })().catch(error => {
-      ocrWorkerPromise = null;
+      ocrWorkerPromises[workerKey] = null;
       throw error;
     });
-    return ocrWorkerPromise;
+    return ocrWorkerPromises[workerKey];
   }
 
-  async function prepareOcr() {
-    return getOcrWorker();
+  async function prepareOcr(highAccuracy = false) {
+    return getOcrWorker(highAccuracy);
   }
 
-  async function runOcr(dataUrl) {
+  async function runOcr(dataUrl, options = {}) {
+    const highAccuracy = options.highAccuracy === true;
     if ("TextDetector" in window) {
       try {
         const blob = await (await fetch(dataUrl)).blob();
@@ -1107,12 +1117,13 @@
       }
     }
     try {
-      const worker = await getOcrWorker();
-      const optimizedImage = await optimizeOcrImage(dataUrl);
+      const worker = await getOcrWorker(highAccuracy);
+      const optimizedImage = await optimizeOcrImage(dataUrl, highAccuracy);
       const result = await worker.recognize(optimizedImage);
       const text = result?.data?.text || "";
       return {
         text,
+        confidence: Number(result?.data?.confidence || 0),
         warning: text.length < 8 ? "可识别文字较少，请提高照片清晰度或使用手动文字录入" : ""
       };
     } catch (error) {
@@ -1772,7 +1783,7 @@
     }
 
     if (pathname === "/api/ocr" && method === "POST") {
-      const result = await runOcr(body.dataUrl);
+      const result = await runOcr(body.dataUrl, { highAccuracy: body.highAccuracy === true });
       return { ok: true, ...result };
     }
 

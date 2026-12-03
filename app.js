@@ -20,7 +20,8 @@ const state = {
     processing: false,
     date: "",
     party: "",
-    documentType: "purchase"
+    documentType: "purchase",
+    highAccuracy: false
   }
 };
 
@@ -1477,6 +1478,13 @@ function renderOcrPage() {
               </label>
             </div>
           ` : ""}
+          <label class="check-option mt-16" style="border:1px solid var(--line);background:var(--sage-50)">
+            <input type="checkbox" id="ocrHighAccuracy" ${ocr.highAccuracy ? "checked" : ""} />
+            <span>
+              <strong>高精度识别模式</strong>
+              <small>提高图片分辨率并加载更完整的中文模型。识别更准确，但首次使用和每张处理时间会更长。</small>
+            </span>
+          </label>
           <div class="helper-item mt-16">
             ${icon("shield", 14)}
             <span>照片在本机识别且不会上传。首次使用约需 10–30 秒加载中文模型，之后同一浏览器会缓存，连续识别多张明显更快。</span>
@@ -1611,11 +1619,19 @@ function parseOcrText(text) {
     const brandName = knownBrandNames.find(name => line.includes(name)) || "";
     const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)/i);
     const numbers = [...line.matchAll(/(?<![\d.])(\d+(?:\.\d{1,2})?)(?![\d.])/g)].map(match => Number(match[1]));
-    if (!brandName && !/肥|药|种|剂|唑|醇|丹|磷|钾|菌|素|膜|肥|除草|杀虫|杀菌/.test(line)) return;
+    if (!brandName && !/肥|药|种|剂|唑|醇|丹|磷|钾|菌|素|膜|醚|环|霉|虫|螨|草|净|灵|清|津|菊|除草|杀虫|杀菌/.test(line)) return;
     let quantity = unitMatch ? Number(unitMatch[1]) : numbers.find(value => value > 0 && value < 1000 && Number.isInteger(value)) || 1;
     const amounts = numbers.filter(value => value >= 5);
     let amount = amounts.length ? amounts[amounts.length - 1] : 0;
     let unitPrice = quantity > 0 && amount > 0 ? Math.round((amount / quantity) * 100) / 100 : 0;
+    const yuanValues = [...line.matchAll(/(\d+(?:\.\d+)?)\s*元/g)].map(match => Number(match[1]));
+    if (yuanValues.length >= 2) {
+      unitPrice = yuanValues[0];
+      amount = yuanValues[yuanValues.length - 1];
+      if (quantity > 1 && amount <= unitPrice) {
+        amount = Math.round(quantity * unitPrice * 100) / 100;
+      }
+    }
     const unitPriceMatch = line.match(/单价[：:\s]*(\d+(?:\.\d+)?)/);
     if (unitPriceMatch) {
       unitPrice = Number(unitPriceMatch[1]);
@@ -1647,7 +1663,7 @@ function parseOcrText(text) {
     rows.push({ productName: normalized.trim().slice(0, 30), brandName: "", quantity: 1, unit: "件", unitPrice: 0, amount: 0 });
   }
   return {
-    rows,
+    rows: correctOcrRowsAgainstCatalog(rows),
     date: dateMatch ? `${dateMatch[1]}-${pad2(dateMatch[2])}-${pad2(dateMatch[3])}` : today(),
     phone: phoneMatch?.[0] || "",
     party: partyMatch?.[1] || "",
@@ -1658,6 +1674,84 @@ function parseOcrText(text) {
 
 function pad2(value) {
   return String(value).padStart(2, "0");
+}
+
+function normalizeCatalogText(value) {
+  return String(value || "")
+    .toLowerCase()
+    .replace(/[\s\-—_·,，。.()（）[\]【】]/g, "");
+}
+
+function catalogDistance(left, right) {
+  const a = [...left];
+  const b = [...right];
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const row = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    let last = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const old = row[j];
+      row[j] = Math.min(
+        row[j] + 1,
+        row[j - 1] + 1,
+        last + (a[i - 1] === b[j - 1] ? 0 : 1)
+      );
+      last = old;
+    }
+  }
+  return row[b.length];
+}
+
+function catalogSimilarity(left, right) {
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  if (right.includes(left) || left.includes(right)) return 0.95;
+  const minLength = Math.min(left.length, right.length);
+  let best = 0;
+  for (let start = 0; start <= right.length - minLength; start += 1) {
+    for (const length of [minLength, Math.min(right.length, minLength + 1)]) {
+      const part = right.slice(start, start + length);
+      const score = 1 - catalogDistance(left, part) / Math.max(left.length, part.length);
+      best = Math.max(best, score);
+    }
+  }
+  return best;
+}
+
+function correctOcrRowsAgainstCatalog(rows) {
+  const products = state.snapshot?.products || [];
+  if (!products.length) return rows;
+  return rows.map(row => {
+    const sourceName = normalizeCatalogText(row.productName);
+    if (!sourceName) return row;
+    const sourceBrand = normalizeCatalogText(row.brandName);
+    const candidates = products.map(product => {
+      const targetName = normalizeCatalogText(product.productName);
+      const targetBrand = normalizeCatalogText(product.brandName);
+      let score = catalogSimilarity(sourceName, targetName);
+      const brandMatch = sourceBrand && (
+        sourceBrand === targetBrand ||
+        sourceBrand.includes(targetBrand) ||
+        targetBrand.includes(sourceBrand)
+      );
+      if (brandMatch) score += 0.08;
+      return { product, score, brandMatch };
+    }).sort((a, b) => b.score - a.score);
+    const top = candidates[0];
+    const second = candidates[1];
+    if (!top || top.score < 0.58) return row;
+    if (!top.brandMatch && second && top.score - second.score < 0.08) return row;
+    return {
+      ...row,
+      productName: top.product.productName,
+      brandName: row.brandName || top.product.brandName,
+      spec: row.spec || top.product.spec,
+      unit: row.unit === "件" ? top.product.unit : row.unit,
+      autoCorrected: top.product.productName !== row.productName
+    };
+  });
 }
 
 function fillOcrPreviewFromParsed(parsed) {
@@ -1745,7 +1839,7 @@ async function saveOcrRecord(type) {
       });
       toast("销售单已保存，可在记录查询中修改结算方式");
     }
-    state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
+    state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
     await loadSnapshot({ quiet: true });
   } catch (error) {
     toast(error.message, "error");
@@ -2190,7 +2284,7 @@ async function recognizeOcr() {
   try {
     const statusText = document.getElementById("ocrProgressText");
     if (statusText) statusText.textContent = "正在准备本地中文识别引擎...";
-    await window.StaticLedgerAPI.prepareOcr();
+    await window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy);
     const textBlocks = [];
     const combinedRows = [];
     const warnings = [];
@@ -2198,6 +2292,7 @@ async function recognizeOcr() {
     let detectedParty = "";
     let detectedType = "purchase";
     let failedCount = 0;
+    let autoCorrectedCount = 0;
     for (let index = 0; index < totalImages; index += 1) {
       currentImage = index + 1;
       const image = state.ocr.images[index];
@@ -2206,15 +2301,22 @@ async function recognizeOcr() {
       try {
         const response = await api("/api/ocr", {
           method: "POST",
-          body: JSON.stringify({ dataUrl: image.dataUrl })
+          body: JSON.stringify({
+            dataUrl: image.dataUrl,
+            highAccuracy: state.ocr.highAccuracy
+          })
         });
         const parsed = parseOcrText(response.text);
         textBlocks.push(`【第 ${currentImage} 张】\n${response.text}`);
         combinedRows.push(...parsed.rows);
+        autoCorrectedCount += parsed.rows.filter(row => row.autoCorrected).length;
         if (!detectedDate && parsed.date) detectedDate = parsed.date;
         if (!detectedParty && parsed.party) detectedParty = parsed.party;
         if (parsed.documentType === "sale") detectedType = "sale";
         if (response.warning) warnings.push(`第 ${currentImage} 张：${response.warning}`);
+        if (response.confidence && response.confidence < 65) {
+          warnings.push(`第 ${currentImage} 张识别置信度约 ${Math.round(response.confidence)}%，建议核对文字${state.ocr.highAccuracy ? "" : "，可尝试高精度模式"}`);
+        }
       } catch (error) {
         failedCount += 1;
         warnings.push(`第 ${currentImage} 张识别失败：${error.message}`);
@@ -2235,6 +2337,9 @@ async function recognizeOcr() {
     state.ocr.date = detectedDate || today();
     state.ocr.party = detectedParty;
     state.ocr.documentType = detectedType;
+    if (autoCorrectedCount) {
+      warnings.push(`已根据货品台账自动纠正 ${autoCorrectedCount} 条名称或品牌`);
+    }
     state.ocr.warning = warnings.join("；");
     renderCurrentPage();
     if (!uniqueRows.length) {
@@ -2256,6 +2361,13 @@ async function recognizeOcr() {
 function bindOcrPage() {
   const input = document.getElementById("ocrFileInput");
   const drop = document.querySelector("[data-ocr-drop]");
+  const highAccuracyInput = document.getElementById("ocrHighAccuracy");
+  highAccuracyInput?.addEventListener("change", () => {
+    state.ocr.highAccuracy = highAccuracyInput.checked;
+    window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy).catch(() => {
+      // 开始识别时再显示具体错误。
+    });
+  });
   const readFile = file => new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("照片读取失败"));
@@ -2290,7 +2402,7 @@ function bindOcrPage() {
     state.ocr.date = "";
     state.ocr.party = "";
     renderCurrentPage();
-    window.StaticLedgerAPI.prepareOcr().catch(() => {
+    window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy).catch(() => {
       // 真正开始识别时会再次提示具体加载错误。
     });
   };
@@ -2310,7 +2422,7 @@ function bindOcrPage() {
   if (!state.ocr.processing) {
     setTimeout(() => {
       if (state.page === "ocr") {
-        window.StaticLedgerAPI.prepareOcr().catch(() => {
+        window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy).catch(() => {
           // 真正开始识别时会再次提示具体加载错误。
         });
       }
@@ -2347,7 +2459,8 @@ function openManualOcrModal() {
     state.ocr.date = parsed.date;
     state.ocr.party = parsed.party || parsed.phone || "";
     state.ocr.documentType = parsed.documentType;
-    state.ocr.warning = "当前为手动文字识别，请核对自动整理结果。";
+    const corrected = parsed.rows.filter(row => row.autoCorrected).length;
+    state.ocr.warning = `当前为手动文字识别，请核对自动整理结果。${corrected ? `已按货品台账纠正 ${corrected} 条名称或品牌。` : ""}`;
     closeModal();
     renderCurrentPage();
     toast(`已整理 ${parsed.rows.length} 条货品明细`);
@@ -3128,7 +3241,7 @@ function bindGlobalEvents() {
     } else if (action === "focus-record-search") {
       document.querySelector('#recordFilterForm [name="keyword"]')?.focus();
     } else if (action === "reset-ocr") {
-      state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
+      state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
       renderCurrentPage();
     } else if (action === "start-ocr") {
       recognizeOcr();
@@ -3137,7 +3250,8 @@ function bindGlobalEvents() {
     } else if (action === "reparse-ocr") {
       const text = document.getElementById("ocrRawText").value;
       const parsed = parseOcrText(text);
-      state.ocr.warning = "";
+      const corrected = parsed.rows.filter(row => row.autoCorrected).length;
+      state.ocr.warning = corrected ? `已重新解析，并按货品台账纠正 ${corrected} 条名称或品牌。` : "";
       fillOcrPreviewFromParsed(parsed);
       renderCurrentPage();
     } else if (action === "add-ocr-row") {
