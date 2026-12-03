@@ -2123,7 +2123,7 @@ svg {
 
 .recognized-line {
   display: grid;
-  grid-template-columns: 1.1fr 0.8fr 0.5fr 0.7fr;
+  grid-template-columns: 1.2fr 0.75fr 0.45fr 0.6fr 0.7fr;
   gap: 6px;
   align-items: center;
   padding: 8px;
@@ -2135,6 +2135,25 @@ svg {
   min-height: 31px;
   padding: 5px 7px;
   font-size: 10px;
+}
+
+.ocr-json-output {
+  min-height: 245px;
+  color: #17382b;
+  font-family: Consolas, "Microsoft YaHei", monospace;
+  background: #f8fbf6;
+}
+
+.ocr-raw-editor {
+  margin-top: 10px;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+
+.ocr-raw-editor summary {
+  color: var(--forest-700);
+  font-weight: 700;
+  cursor: pointer;
 }
 
 .export-layout {
@@ -2944,6 +2963,10 @@ svg {
   }
 
   .ocr-photo-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .recognized-line {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

@@ -5,7 +5,7 @@
   "use strict";
 
   const DB_NAME = "bingfeng_agricultural_ledger";
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE_NAMES = [
     "customers",
     "brands",
@@ -13,6 +13,7 @@
     "purchases",
     "sales",
     "repayments",
+    "priceCache",
     "settings"
   ];
 
@@ -50,6 +51,21 @@
       if (index >= 0) return clean.slice(0, index + suffix.length);
     }
     return clean.slice(0, 12);
+  }
+
+  async function upsertPriceCache(productName, price) {
+    const name = safeText(productName);
+    const value = num(price);
+    if (!name || value <= 0) return null;
+    const key = normalizeName(name);
+    const record = {
+      key,
+      productName: name,
+      price: roundMoney(value),
+      updatedAt: nowISO()
+    };
+    await putRecord("priceCache", record);
+    return record;
   }
 
   function levenshtein(left, right) {
@@ -109,6 +125,9 @@
           const store = db.createObjectStore("repayments", { keyPath: "id", autoIncrement: true });
           store.createIndex("date", "date", { unique: false });
           store.createIndex("customerId", "customerId", { unique: false });
+        }
+        if (!db.objectStoreNames.contains("priceCache")) {
+          db.createObjectStore("priceCache", { keyPath: "key" });
         }
         if (!db.objectStoreNames.contains("settings")) {
           db.createObjectStore("settings", { keyPath: "key" });
@@ -430,7 +449,9 @@
       createdAt: now,
       updatedAt: now
     };
-    return addRecord("purchases", record);
+    const id = await addRecord("purchases", record);
+    await upsertPriceCache(record.productName, unitPrice);
+    return id;
   }
 
   async function updatePurchase(id, input) {
@@ -466,6 +487,7 @@
       updatedAt: nowISO()
     };
     await putRecord("purchases", record);
+    await upsertPriceCache(record.productName, unitPrice);
   }
 
   async function insertSale(input) {
@@ -488,7 +510,9 @@
       createdAt: now,
       updatedAt: now
     };
-    return addRecord("sales", record);
+    const id = await addRecord("sales", record);
+    for (const item of items) await upsertPriceCache(item.productName, item.unitPrice);
+    return id;
   }
 
   async function updateSale(id, input) {
@@ -513,6 +537,7 @@
       updatedAt: nowISO()
     };
     await putRecord("sales", record);
+    for (const item of items) await upsertPriceCache(item.productName, item.unitPrice);
   }
 
   function buildInventory(products, brands, purchases, sales) {
@@ -716,13 +741,14 @@
   }
 
   async function getSnapshot() {
-    const [customers, brands, products, purchases, sales, repayments, profile] = await Promise.all([
+    const [customers, brands, products, purchases, sales, repayments, priceCache, profile] = await Promise.all([
       getAll("customers"),
       getAll("brands"),
       getAll("products"),
       getAll("purchases"),
       getAll("sales"),
       getAll("repayments"),
+      getAll("priceCache"),
       getSetting("profile")
     ]);
     const inventory = buildInventory(products, brands, purchases, sales);
@@ -764,6 +790,7 @@
       customers: customerBalances,
       regions: buildRegionGroups(customerBalances),
       brands: brandData,
+      priceCache: priceCache.sort((a, b) => a.productName.localeCompare(b.productName, "zh-CN")),
       recent: records.slice(0, 8),
       records,
       attachments: { purchase: [], sale: [] },
@@ -1709,6 +1736,9 @@
     if (payload.stores.settings && !Array.isArray(payload.stores.settings)) {
       throw new Error("备份文件中的 settings 数据格式错误");
     }
+    if (payload.stores.priceCache && !Array.isArray(payload.stores.priceCache)) {
+      throw new Error("备份文件中的 priceCache 数据格式错误");
+    }
     return requiredStores;
   }
 
@@ -1722,14 +1752,15 @@
     const dataStores = validateBackupData(payload);
     const db = await openDatabase();
     const importedSettings = payload.stores.settings || [];
-    const allStores = [...dataStores, "settings"];
+    const importStores = [...dataStores, "priceCache"];
+    const allStores = [...importStores, "settings"];
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(allStores, "readwrite");
       const ensureStore = name => transaction.objectStore(name);
-      dataStores.forEach(storeName => {
+      importStores.forEach(storeName => {
         const store = ensureStore(storeName);
         store.clear();
-        payload.stores[storeName].forEach(record => store.put(record));
+        (payload.stores[storeName] || []).forEach(record => store.put(record));
       });
       const settingsStore = ensureStore("settings");
       settingsStore.clear();
@@ -1766,11 +1797,33 @@
   }
 
   let initializePromise = null;
+
+  async function backfillPriceCache() {
+    const done = await getSetting("priceCacheBackfilled");
+    if (done?.value) return;
+    const [purchases, sales] = await Promise.all([getAll("purchases"), getAll("sales")]);
+    const rows = [
+      ...purchases.map(item => ({
+        date: item.date,
+        productName: item.productName,
+        price: item.unitPrice
+      })),
+      ...sales.flatMap(sale => (sale.items || []).map(item => ({
+        date: sale.date,
+        productName: item.productName,
+        price: item.unitPrice
+      })))
+    ].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    for (const row of rows) await upsertPriceCache(row.productName, row.price);
+    await putSetting({ key: "priceCacheBackfilled", value: true, updatedAt: nowISO() });
+  }
+
   async function initialize() {
     if (initializePromise) return initializePromise;
     initializePromise = (async () => {
       await openDatabase();
       await seedDemoData();
+      await backfillPriceCache();
     })();
     return initializePromise;
   }
@@ -1879,6 +1932,14 @@
 
     if (pathname === "/api/uploads" && method === "POST") {
       return { ok: true, url: body.dataUrl, name: body.name || "图片凭证" };
+    }
+
+    if (pathname === "/api/price-cache" && method === "GET") {
+      return { ok: true, data: await getAll("priceCache") };
+    }
+    if (pathname === "/api/price-cache" && method === "POST") {
+      const record = await upsertPriceCache(body.productName, body.price);
+      return { ok: true, data: record };
     }
 
     if (pathname === "/api/ocr" && method === "POST") {

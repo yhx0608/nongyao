@@ -16,6 +16,8 @@ const state = {
     images: [],
     text: "",
     rows: [],
+    debtRows: [],
+    jsonResult: null,
     warning: "",
     processing: false,
     date: "",
@@ -508,9 +510,50 @@ function brandOptions() {
 }
 
 function productOptions() {
-  return state.snapshot.products.map(product =>
-    `<option value="${escapeHtml(product.productName)}" label="${escapeHtml(product.brandName)} · ${escapeHtml(product.spec || "无规格")} · 库存 ${product.stock}"></option>`
-  ).join("");
+  return state.snapshot.products.map(product => {
+    const cached = getCachedPrice(product.productName);
+    return `<option value="${escapeHtml(product.productName)}" label="${escapeHtml(product.brandName)} · ${escapeHtml(product.spec || "无规格")} · 库存 ${product.stock}${cached ? ` · 缓存单价 ¥${cached.price}` : ""}"></option>`;
+  }).join("");
+}
+
+function getCachedPrice(productName) {
+  const key = normalizeCatalogText(productName);
+  if (!key) return null;
+  const cache = state.snapshot.priceCache || [];
+  const exact = cache.find(item => item.key === key);
+  if (exact) return exact;
+  const sourceVariants = [key];
+  for (const brand of state.snapshot.brands || []) {
+    const brandKey = normalizeCatalogText(brand.name);
+    if (brandKey && key.startsWith(brandKey) && key.length > brandKey.length) {
+      sourceVariants.push(key.slice(brandKey.length));
+    }
+  }
+  const candidates = cache.map(item => ({
+    item,
+    score: Math.max(...sourceVariants.map(source =>
+      catalogSimilarity(source, normalizeCatalogText(item.productName))
+    ))
+  })).sort((a, b) => b.score - a.score);
+  return candidates[0]?.score >= 0.58 ? candidates[0].item : null;
+}
+
+async function updateProductPriceCache(productName, price) {
+  if (!productName || !(Number(price) > 0)) return;
+  try {
+    const response = await api("/api/price-cache", {
+      method: "POST",
+      body: JSON.stringify({ productName, price: Number(price) })
+    });
+    if (response.data && state.snapshot) {
+      state.snapshot.priceCache = state.snapshot.priceCache || [];
+      const index = state.snapshot.priceCache.findIndex(item => item.key === response.data.key);
+      if (index >= 0) state.snapshot.priceCache[index] = response.data;
+      else state.snapshot.priceCache.push(response.data);
+    }
+  } catch {
+    // 价格缓存失败不阻断当前录单。
+  }
 }
 
 function supplierOptions() {
@@ -1558,6 +1601,7 @@ function renderRecordsPage() {
 function renderOcrPage() {
   const ocr = state.ocr;
   const imageCount = ocr.images.length;
+  const jsonText = JSON.stringify(ocr.jsonResult || { typeA: [], typeB: [] }, null, 2);
   return `
     ${renderPageHeader(
       "台账管理",
@@ -1605,8 +1649,9 @@ function renderOcrPage() {
               <label class="field">
                 <span class="field-label">识别单据类型</span>
                 <select class="select" id="ocrDocumentType">
-                  <option value="purchase" ${state.ocr.documentType !== "sale" ? "selected" : ""}>进货单</option>
+                  <option value="purchase" ${state.ocr.documentType !== "sale" && state.ocr.documentType !== "debt" ? "selected" : ""}>进货单</option>
                   <option value="sale" ${state.ocr.documentType === "sale" ? "selected" : ""}>销售出货单</option>
+                  <option value="debt" ${state.ocr.documentType === "debt" ? "selected" : ""}>手写欠款账本</option>
                 </select>
               </label>
               <label class="field">
@@ -1638,7 +1683,7 @@ function renderOcrPage() {
         <section class="card">
           <div class="card-header">
             <div><h2 class="card-title">识别结果</h2><p class="card-subtitle">可在保存前逐项修改</p></div>
-            <span class="recognition-badge">${icon("sparkles", 11)}${ocr.rows.length ? "已解析" : "等待单据"}</span>
+            <span class="recognition-badge">${icon("sparkles", 11)}${ocr.jsonResult ? "JSON 已生成" : "等待单据"}</span>
           </div>
           <div class="card-body">
             ${ocr.processing ? `
@@ -1646,28 +1691,36 @@ function renderOcrPage() {
             ` : ocr.text ? `
               ${ocr.warning ? `<div class="helper-item" style="margin-bottom:10px">${icon("alert", 13)}<span>${escapeHtml(ocr.warning)}</span></div>` : ""}
               <label class="field">
-                <span class="field-label">识别文字 <span class="field-extra">可修改后重新解析</span></span>
-                <textarea class="recognition-text" id="ocrRawText">${escapeHtml(ocr.text)}</textarea>
+                <span class="field-label">纯净 JSON <span class="field-extra">typeA 欠款 / typeB 销货进货</span></span>
+                <textarea class="recognition-text ocr-json-output" id="ocrJsonOutput" readonly>${escapeHtml(jsonText)}</textarea>
               </label>
-              <button class="button small mt-8" data-action="reparse-ocr">${icon("rotate", 13)}重新解析文字</button>
-              <div class="form-section-heading mt-16">
-                <div class="section-heading-copy"><span class="section-number">AI</span>提取明细</div>
-                <button class="button small" data-action="add-ocr-row">${icon("plus", 13)}添加一行</button>
-              </div>
-              <div class="recognized-lines" id="recognizedLines">
-                ${ocr.rows.map((row, index) => `
-                  <div class="recognized-line" data-ocr-row="${index}">
-                    <input class="input" data-field="productName" value="${escapeHtml(row.productName)}" placeholder="货品名称" />
-                    <input class="input" data-field="brandName" value="${escapeHtml(row.brandName)}" placeholder="品牌" />
-                    <input class="input" data-field="quantity" type="number" min="0" step="0.01" value="${row.quantity}" placeholder="数量" />
-                    <input class="input" data-field="amount" type="number" min="0" step="0.01" value="${row.amount}" placeholder="金额" />
-                  </div>
-                `).join("")}
-              </div>
-              <div class="form-actions" style="justify-content:stretch">
-                <button class="button" style="flex:1" data-action="save-ocr-purchase">${icon("arrowDown", 14)}保存为进货</button>
-                <button class="button primary" style="flex:1" data-action="save-ocr-sale">${icon("arrowUp", 14)}保存为销售</button>
-              </div>
+              <button class="button small mt-8" data-action="copy-ocr-json">${icon("fileText", 13)}复制 JSON</button>
+              <details class="ocr-raw-editor">
+                <summary>查看或修改 OCR 原始文字</summary>
+                <textarea class="recognition-text mt-8" id="ocrRawText">${escapeHtml(ocr.text)}</textarea>
+                <button class="button small mt-8" data-action="reparse-ocr">${icon("rotate", 13)}重新解析文字</button>
+              </details>
+              ${ocr.rows.length ? `
+                <div class="form-section-heading mt-16">
+                  <div class="section-heading-copy"><span class="section-number">B</span>销货/进货明细校正</div>
+                  <button class="button small" data-action="add-ocr-row">${icon("plus", 13)}添加一行</button>
+                </div>
+                <div class="recognized-lines" id="recognizedLines">
+                  ${ocr.rows.map((row, index) => `
+                    <div class="recognized-line" data-ocr-row="${index}">
+                      <input class="input" data-field="productName" value="${escapeHtml(row.productName)}" placeholder="产品名称" />
+                      <input class="input" data-field="brandName" value="${escapeHtml(row.brandName)}" placeholder="品牌" />
+                      <input class="input" data-field="quantity" type="number" min="0" step="0.01" value="${row.quantity}" placeholder="数量" />
+                      <input class="input" data-field="price" type="number" min="0" step="0.01" value="${row.unitPrice}" placeholder="单价" />
+                      <input class="input" data-field="amount" type="number" min="0" step="0.01" value="${row.amount}" placeholder="总价" />
+                    </div>
+                  `).join("")}
+                </div>
+                <div class="form-actions" style="justify-content:stretch">
+                  <button class="button" style="flex:1" data-action="save-ocr-purchase">${icon("arrowDown", 14)}保存为进货</button>
+                  <button class="button primary" style="flex:1" data-action="save-ocr-sale">${icon("arrowUp", 14)}保存为销售</button>
+                </div>
+              ` : ""}
             ` : `
               <div class="empty-state">
                 <div class="empty-icon">${icon("scan", 22)}</div>
@@ -1705,6 +1758,7 @@ function parseOcrText(text) {
   let rows = [];
   const ignored = /(合计|总计|小计|金额大写|合计金额)/;
   const partyLine = /^(客户|供货商|供应商|姓名|收货人|联系电话|电话|日期|地址)[：:\s]/;
+  const receiptHeader = /^(销货清单|销售单|进货单|送货单|出货单|单据编号)/;
 
   // 表格型单据按“货品、数量、单价、金额”列区分别解析，适配 OCR 逐列返回文字。
   const productHeader = lines.findIndex(line => /^(货品|商品|品名|名称)$/.test(line.replace(/\s/g, "")));
@@ -1712,7 +1766,7 @@ function parseOcrText(text) {
   const priceHeader = lines.findIndex(line => /^(单价|售价)$/.test(line.replace(/\s/g, "")));
   const amountHeader = lines.findIndex(line => /^(金额|小计)$/.test(line.replace(/\s/g, "")));
   if ([productHeader, quantityHeader, priceHeader, amountHeader].every(index => index >= 0)) {
-    const productLines = lines.slice(productHeader + 1, quantityHeader).filter(line => !ignored.test(line) && !partyLine.test(line));
+    const productLines = lines.slice(productHeader + 1, quantityHeader).filter(line => !ignored.test(line) && !partyLine.test(line) && !receiptHeader.test(line));
     const quantityPart = lines.slice(quantityHeader + 1, priceHeader);
     const pricePart = lines.slice(priceHeader + 1, amountHeader);
     const amountPart = lines.slice(amountHeader + 1).filter(line => !ignored.test(line) && !/(合计|总计)/.test(line));
@@ -1755,7 +1809,7 @@ function parseOcrText(text) {
 
   const parsedTableRows = rows.length > 0;
   lines.forEach((line, index) => {
-    if (ignored.test(line) || partyLine.test(line) || line.length < 3) return;
+    if (ignored.test(line) || partyLine.test(line) || receiptHeader.test(line) || line.length < 3) return;
     if (parsedTableRows && ![productHeader, quantityHeader, priceHeader, amountHeader].includes(index)) return;
     const brandName = knownBrandNames.find(name => line.includes(name)) || "";
     const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)/i);
@@ -1810,6 +1864,133 @@ function parseOcrText(text) {
     party: partyMatch?.[1] || "",
     documentType: /销售|客户|送货/.test(normalized) ? "sale" : "purchase",
     text: normalized
+  };
+}
+
+function detectOcrDocumentType(text) {
+  const value = String(text || "");
+  if (/(销货清单|销售单|进货单|送货单|品\s*名.*数\s*量.*单\s*价|数\s*量.*单\s*价.*金\s*额)/.test(value)) {
+    return "B";
+  }
+  if (/(欠款|欠账|欠条|应收|客户账本|农资账本)/.test(value)) {
+    return "A";
+  }
+  const calculationLines = value.split("\n").filter(line =>
+    /^[\u4e00-\u9fa5]{2,6}\s*[:：]?\s*\d+(?:\.\d+)?\s*[×xX*]\s*\d+(?:\.\d+)?\s*[=＝]\s*\d+(?:\.\d+)?/.test(line.trim())
+  ).length;
+  return calculationLines >= 2 ? "A" : "B";
+}
+
+function parseDebtLedgerText(text) {
+  const normalized = String(text || "")
+    .replace(/\r/g, "")
+    .replace(/([\u3400-\u9fff])[ \t]+(?=[\u3400-\u9fff])/g, "$1");
+  const lines = normalized.split("\n").map(line => line.trim()).filter(Boolean);
+  const grouped = new Map();
+  let currentName = "";
+  for (const line of lines) {
+    if (/(合计|总计|总额)/.test(line)) continue;
+    const fullMatch = line.match(/^([\u4e00-\u9fa5]{2,6})\s*[:：]?\s*(\d+(?:\.\d+)?)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)/);
+    const calcOnly = line.match(/^(\d+(?:\.\d+)?)\s*[×xX*]\s*(\d+(?:\.\d+)?)\s*[=＝]\s*(\d+(?:\.\d+)?)/);
+    let name = "";
+    let quantity = 0;
+    let price = 0;
+    let printedTotal = 0;
+    if (fullMatch) {
+      name = fullMatch[1];
+      quantity = Number(fullMatch[2]);
+      price = Number(fullMatch[3]);
+      printedTotal = Number(fullMatch[4]);
+      currentName = name;
+    } else if (calcOnly && currentName) {
+      name = currentName;
+      quantity = Number(calcOnly[1]);
+      price = Number(calcOnly[2]);
+      printedTotal = Number(calcOnly[3]);
+    } else {
+      const nameOnly = line.replace(/[:：]/g, "").trim();
+      if (/^[\u4e00-\u9fa5]{2,6}$/.test(nameOnly) && !/(姓名|客户|合计|总计)/.test(nameOnly)) {
+        currentName = nameOnly;
+      }
+      continue;
+    }
+    const computed = quantity * price;
+    const value = Math.abs(computed - printedTotal) <= 1 ? printedTotal : "【存疑】";
+    if (!grouped.has(name)) grouped.set(name, { name, debt: 0, uncertain: false });
+    const item = grouped.get(name);
+    if (value === "【存疑】") {
+      item.uncertain = true;
+    } else {
+      item.debt = Math.round((item.debt + value) * 100) / 100;
+    }
+  }
+  return [...grouped.values()].map(item => ({
+    name: item.name || "【存疑】",
+    debt: item.uncertain ? "【存疑】" : item.debt
+  }));
+}
+
+function mergeDebtRows(rows) {
+  const merged = new Map();
+  rows.forEach(row => {
+    const key = normalizeNameForDebt(row.name);
+    if (!merged.has(key)) merged.set(key, { name: row.name, debt: 0, uncertain: false });
+    const item = merged.get(key);
+    if (typeof row.debt === "number") {
+      item.debt += row.debt;
+    } else {
+      item.uncertain = true;
+    }
+  });
+  return [...merged.values()].map(item => ({
+    name: item.name,
+    debt: item.uncertain ? "【存疑】" : Math.round(item.debt * 100) / 100
+  }));
+}
+
+function normalizeNameForDebt(value) {
+  return String(value || "").replace(/\s/g, "").toLowerCase();
+}
+
+function buildTypeBJson(rows, fallbackCustomerName = "") {
+  return rows.map(row => {
+    const qty = Number(row.quantity);
+    const price = Number(row.unitPrice);
+    const total = Number(row.amount);
+    const numericValid = qty > 0 && price > 0 && total > 0 && Math.abs(qty * price - total) <= 1;
+    return {
+      customerName: fallbackCustomerName || "【存疑】",
+      product: row.productName || "【存疑】",
+      qty: qty > 0 ? qty : "【存疑】",
+      price: price > 0 ? price : "【存疑】",
+      total: numericValid ? total : "【存疑】"
+    };
+  });
+}
+
+function parseOcrDocument(text) {
+  const type = detectOcrDocumentType(text);
+  if (type === "A") {
+    const debtRows = parseDebtLedgerText(text);
+    return {
+      type,
+      debtRows,
+      productRows: [],
+      json: { typeA: debtRows, typeB: [] },
+      text
+    };
+  }
+  const parsed = parseOcrText(text);
+  const typeB = buildTypeBJson(parsed.rows, parsed.party);
+  return {
+    type,
+    debtRows: [],
+    productRows: parsed.rows,
+    json: { typeA: [], typeB },
+    date: parsed.date,
+    party: parsed.party || parsed.phone || "",
+    documentType: parsed.documentType,
+    text: parsed.text
   };
 }
 
@@ -1897,10 +2078,12 @@ function correctOcrRowsAgainstCatalog(rows) {
 
 function fillOcrPreviewFromParsed(parsed) {
   state.ocr.text = parsed.text;
-  state.ocr.rows = parsed.rows;
-  state.ocr.date = parsed.date;
+  state.ocr.rows = parsed.productRows || parsed.rows || [];
+  state.ocr.debtRows = parsed.debtRows || [];
+  state.ocr.jsonResult = parsed.json || null;
+  state.ocr.date = parsed.date || today();
   state.ocr.party = parsed.party || parsed.phone || "";
-  state.ocr.documentType = parsed.documentType;
+  state.ocr.documentType = parsed.type === "A" ? "debt" : (parsed.documentType || "purchase");
 }
 
 function collectOcrRows() {
@@ -1910,11 +2093,25 @@ function collectOcrRows() {
     spec: "",
     quantity: Number(row.querySelector('[data-field="quantity"]').value || 0),
     unit: "件",
-    unitPrice: Number(row.querySelector('[data-field="quantity"]').value) > 0
-      ? Math.round((Number(row.querySelector('[data-field="amount"]').value || 0) / Number(row.querySelector('[data-field="quantity"]').value)) * 100) / 100
-      : 0,
+    unitPrice: Number(row.querySelector('[data-field="price"]')?.value || 0) ||
+      (Number(row.querySelector('[data-field="quantity"]').value) > 0
+        ? Math.round((Number(row.querySelector('[data-field="amount"]').value || 0) / Number(row.querySelector('[data-field="quantity"]').value) * 100) / 100)
+        : 0),
     amount: Number(row.querySelector('[data-field="amount"]').value || 0)
   })).filter(row => row.productName);
+}
+
+function syncOcrJsonFromEditor() {
+  if (!state.ocr.jsonResult) return [];
+  const rows = collectOcrRows();
+  state.ocr.rows = rows;
+  state.ocr.jsonResult.typeB = buildTypeBJson(rows, state.ocr.party);
+  const output = document.getElementById("ocrJsonOutput");
+  if (output) output.value = JSON.stringify(state.ocr.jsonResult, null, 2);
+  for (const row of rows) {
+    if (row.unitPrice > 0) updateProductPriceCache(row.productName, row.unitPrice);
+  }
+  return rows;
 }
 
 async function saveOcrRecord(type) {
@@ -1980,7 +2177,7 @@ async function saveOcrRecord(type) {
       });
       toast("销售单已保存，可在记录查询中修改结算方式");
     }
-    state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
+    state.ocr = { images: [], text: "", rows: [], debtRows: [], jsonResult: null, warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
     await loadSnapshot({ quiet: true });
   } catch (error) {
     toast(error.message, "error");
@@ -2179,6 +2376,8 @@ function bindPurchasePage() {
     const product = state.snapshot.products.find(item =>
       item.productName === form.productName.value.trim()
     );
+    const cached = getCachedPrice(form.productName.value);
+    if (cached) form.unitPrice.value = cached.price;
     if (!product) return;
     if (!form.brandName.value) form.brandName.value = product.brandName;
     if (!form.spec.value) form.spec.value = product.spec;
@@ -2187,6 +2386,9 @@ function bindPurchasePage() {
   form.addEventListener("reset", () => {
     images.length = 0;
     setTimeout(renderCurrentPage, 0);
+  });
+  form.unitPrice.addEventListener("change", () => {
+    updateProductPriceCache(form.productName.value, form.unitPrice.value);
   });
 
   form.addEventListener("submit", async event => {
@@ -2257,11 +2459,19 @@ function attachSaleItemEvents(row) {
   });
   row.querySelector('[name="itemProduct"]').addEventListener("change", event => {
     const product = state.snapshot.products.find(item => item.productName === event.target.value.trim());
+    const cached = getCachedPrice(event.target.value);
+    if (cached) row.querySelector('[name="itemPrice"]').value = cached.price;
     if (!product) return;
     const brand = row.querySelector('[name="itemBrand"]');
     const spec = row.querySelector('[name="itemSpec"]');
     if (!brand.value) brand.value = product.brandName;
     if (!spec.value) spec.value = product.spec;
+  });
+  row.querySelector('[name="itemPrice"]').addEventListener("change", () => {
+    updateProductPriceCache(
+      row.querySelector('[name="itemProduct"]').value,
+      row.querySelector('[name="itemPrice"]').value
+    );
   });
   row.querySelector("[data-remove-sale-item]").addEventListener("click", () => {
     const container = document.getElementById("saleItems");
@@ -2448,6 +2658,7 @@ async function recognizeOcr() {
     await window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy);
     const textBlocks = [];
     const combinedRows = [];
+    const combinedDebtRows = [];
     const warnings = [];
     let detectedDate = "";
     let detectedParty = "";
@@ -2467,13 +2678,18 @@ async function recognizeOcr() {
             highAccuracy: state.ocr.highAccuracy
           })
         });
-        const parsed = parseOcrText(response.text);
+        const parsed = parseOcrDocument(response.text);
         textBlocks.push(`【第 ${currentImage} 张】\n${response.text}`);
-        combinedRows.push(...parsed.rows);
-        autoCorrectedCount += parsed.rows.filter(row => row.autoCorrected).length;
-        if (!detectedDate && parsed.date) detectedDate = parsed.date;
-        if (!detectedParty && parsed.party) detectedParty = parsed.party;
-        if (parsed.documentType === "sale") detectedType = "sale";
+        if (parsed.type === "A") {
+          combinedDebtRows.push(...parsed.debtRows);
+          detectedType = "debt";
+        } else {
+          combinedRows.push(...parsed.productRows);
+          autoCorrectedCount += parsed.productRows.filter(row => row.autoCorrected).length;
+          if (!detectedDate && parsed.date) detectedDate = parsed.date;
+          if (!detectedParty && parsed.party) detectedParty = parsed.party;
+          if (parsed.documentType === "sale") detectedType = "sale";
+        }
         if (response.warning) warnings.push(`第 ${currentImage} 张：${response.warning}`);
         if (response.confidence && response.confidence < 65) {
           warnings.push(`第 ${currentImage} 张识别置信度约 ${Math.round(response.confidence)}%，建议核对文字${state.ocr.highAccuracy ? "" : "，可尝试高精度模式"}`);
@@ -2492,23 +2708,33 @@ async function recognizeOcr() {
         uniqueRows.push(row);
       }
     });
+    const mergedDebtRows = mergeDebtRows(combinedDebtRows);
+    const typeBJson = buildTypeBJson(uniqueRows, detectedParty);
     state.ocr.processing = false;
     state.ocr.text = textBlocks.join("\n\n");
     state.ocr.rows = uniqueRows;
+    state.ocr.debtRows = mergedDebtRows;
+    state.ocr.jsonResult = { typeA: mergedDebtRows, typeB: typeBJson };
     state.ocr.date = detectedDate || today();
     state.ocr.party = detectedParty;
     state.ocr.documentType = detectedType;
     if (autoCorrectedCount) {
       warnings.push(`已根据货品台账自动纠正 ${autoCorrectedCount} 条名称或品牌`);
     }
+    for (const row of uniqueRows) {
+      if (row.productName && Number(row.unitPrice) > 0) {
+        await updateProductPriceCache(row.productName, row.unitPrice);
+      }
+    }
     state.ocr.warning = warnings.join("；");
     renderCurrentPage();
-    if (!uniqueRows.length) {
+    const totalExtracted = mergedDebtRows.length + typeBJson.length;
+    if (!totalExtracted) {
       toast("未提取到有效明细，请提高照片清晰度后重试", "error");
     } else if (failedCount) {
-      toast(`已识别 ${totalImages - failedCount}/${totalImages} 张，提取 ${uniqueRows.length} 条货品`, "success");
+      toast(`已识别 ${totalImages - failedCount}/${totalImages} 张，提取 ${totalExtracted} 条记录`, "success");
     } else {
-      toast(`已完成 ${totalImages} 张照片识别，提取 ${uniqueRows.length} 条货品`);
+      toast(`已完成 ${totalImages} 张照片识别，提取 ${totalExtracted} 条记录`);
     }
   } catch (error) {
     state.ocr.processing = false;
@@ -2528,6 +2754,27 @@ function bindOcrPage() {
     window.StaticLedgerAPI.prepareOcr(state.ocr.highAccuracy).catch(() => {
       // 开始识别时再显示具体错误。
     });
+  });
+  const documentTypeSelect = document.getElementById("ocrDocumentType");
+  documentTypeSelect?.addEventListener("change", () => {
+    if (!state.ocr.text) return;
+    if (documentTypeSelect.value === "debt") {
+      const debtRows = parseDebtLedgerText(state.ocr.text);
+      state.ocr.debtRows = debtRows;
+      state.ocr.rows = [];
+      state.ocr.jsonResult = { typeA: debtRows, typeB: [] };
+      state.ocr.documentType = "debt";
+    } else {
+      const parsed = parseOcrText(state.ocr.text);
+      state.ocr.rows = parsed.rows;
+      state.ocr.debtRows = [];
+      state.ocr.jsonResult = {
+        typeA: [],
+        typeB: buildTypeBJson(parsed.rows, state.ocr.party)
+      };
+      state.ocr.documentType = documentTypeSelect.value;
+    }
+    renderCurrentPage();
   });
   const readFile = file => new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -2580,6 +2827,18 @@ function bindOcrPage() {
       acceptFiles(event.dataTransfer.files);
     });
   }
+  const syncEditor = debounce(syncOcrJsonFromEditor, 250);
+  document.querySelectorAll("[data-ocr-row]").forEach(row => {
+    row.querySelectorAll("input").forEach(input => input.addEventListener("input", syncEditor));
+    row.querySelector('[data-field="productName"]')?.addEventListener("change", event => {
+      const cached = getCachedPrice(event.target.value);
+      const priceInput = row.querySelector('[data-field="price"]');
+      if (cached && priceInput) {
+        priceInput.value = cached.price;
+        syncEditor();
+      }
+    });
+  });
   if (!state.ocr.processing) {
     setTimeout(() => {
       if (state.page === "ocr") {
@@ -2611,20 +2870,21 @@ function openManualOcrModal() {
       </div>
     </form>
   `);
-  document.getElementById("manualOcrForm").addEventListener("submit", event => {
+  document.getElementById("manualOcrForm").addEventListener("submit", async event => {
     event.preventDefault();
     const text = new FormData(event.currentTarget).get("text");
-    const parsed = parseOcrText(text);
-    state.ocr.text = parsed.text;
-    state.ocr.rows = parsed.rows;
-    state.ocr.date = parsed.date;
-    state.ocr.party = parsed.party || parsed.phone || "";
-    state.ocr.documentType = parsed.documentType;
-    const corrected = parsed.rows.filter(row => row.autoCorrected).length;
+    const parsed = parseOcrDocument(text);
+    fillOcrPreviewFromParsed(parsed);
+    const corrected = (parsed.productRows || []).filter(row => row.autoCorrected).length;
+    for (const row of parsed.productRows || []) {
+      if (row.productName && Number(row.unitPrice) > 0) {
+        await updateProductPriceCache(row.productName, row.unitPrice);
+      }
+    }
     state.ocr.warning = `当前为手动文字识别，请核对自动整理结果。${corrected ? `已按货品台账纠正 ${corrected} 条名称或品牌。` : ""}`;
     closeModal();
     renderCurrentPage();
-    toast(`已整理 ${parsed.rows.length} 条货品明细`);
+    toast(`已整理 ${(parsed.debtRows || []).length + (parsed.productRows || []).length} 条记录`);
   });
 }
 
@@ -2872,6 +3132,20 @@ async function openEditRecord(type, id) {
             const price = Number(row.querySelector('[name="itemPrice"]').value || 0);
             row.querySelector("[data-edit-total]").textContent = formatMoney(quantity * price);
           }));
+          row.querySelector('[name="itemProduct"]').addEventListener("change", () => {
+            const cached = getCachedPrice(row.querySelector('[name="itemProduct"]').value);
+            if (cached) {
+              row.querySelector('[name="itemPrice"]').value = cached.price;
+              const quantity = Number(row.querySelector('[name="itemQuantity"]').value || 0);
+              row.querySelector("[data-edit-total]").textContent = formatMoney(quantity * cached.price);
+            }
+          });
+          row.querySelector('[name="itemPrice"]').addEventListener("change", () => {
+            updateProductPriceCache(
+              row.querySelector('[name="itemProduct"]').value,
+              row.querySelector('[name="itemPrice"]').value
+            );
+          });
           row.querySelector("[data-edit-remove-item]").addEventListener("click", () => {
             if (form.querySelectorAll("[data-edit-sale-item]").length <= 1) {
               toast("至少保留一条货品", "error");
@@ -3416,7 +3690,7 @@ function bindGlobalEvents() {
     } else if (action === "focus-record-search") {
       document.querySelector('#recordFilterForm [name="keyword"]')?.focus();
     } else if (action === "reset-ocr") {
-      state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
+      state.ocr = { images: [], text: "", rows: [], debtRows: [], jsonResult: null, warning: "", processing: false, date: "", party: "", documentType: "purchase", highAccuracy: false };
       renderCurrentPage();
     } else if (action === "start-ocr") {
       recognizeOcr();
@@ -3424,23 +3698,29 @@ function bindGlobalEvents() {
       openManualOcrModal();
     } else if (action === "reparse-ocr") {
       const text = document.getElementById("ocrRawText").value;
-      const parsed = parseOcrText(text);
-      const corrected = parsed.rows.filter(row => row.autoCorrected).length;
+      const parsed = parseOcrDocument(text);
+      const corrected = (parsed.productRows || []).filter(row => row.autoCorrected).length;
       state.ocr.warning = corrected ? `已重新解析，并按货品台账纠正 ${corrected} 条名称或品牌。` : "";
       fillOcrPreviewFromParsed(parsed);
+      for (const row of parsed.productRows || []) {
+        if (row.productName && Number(row.unitPrice) > 0) {
+          updateProductPriceCache(row.productName, row.unitPrice);
+        }
+      }
       renderCurrentPage();
+    } else if (action === "copy-ocr-json") {
+      try {
+        await navigator.clipboard.writeText(
+          JSON.stringify(state.ocr.jsonResult || { typeA: [], typeB: [] }, null, 2)
+        );
+        toast("JSON 已复制");
+      } catch {
+        toast("复制失败，请手动选择 JSON 文本", "error");
+      }
     } else if (action === "add-ocr-row") {
-      const container = document.getElementById("recognizedLines");
-      const index = state.ocr.rows.length;
-      state.ocr.rows.push({ productName: "", brandName: "", quantity: 1, amount: 0 });
-      container.insertAdjacentHTML("beforeend", `
-        <div class="recognized-line" data-ocr-row="${index}">
-          <input class="input" data-field="productName" placeholder="货品名称" />
-          <input class="input" data-field="brandName" placeholder="品牌" />
-          <input class="input" data-field="quantity" type="number" min="0" step="0.01" value="1" />
-          <input class="input" data-field="amount" type="number" min="0" step="0.01" value="0" />
-        </div>
-      `);
+      syncOcrJsonFromEditor();
+      state.ocr.rows.push({ productName: "", brandName: "", quantity: 1, unitPrice: 0, amount: 0 });
+      renderCurrentPage();
     } else if (action === "save-ocr-purchase") {
       saveOcrRecord("purchase");
     } else if (action === "save-ocr-sale") {
