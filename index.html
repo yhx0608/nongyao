@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#1f4232" />
+    <meta name="description" content="炳丰农资本地进销存、欠款与 Word 台账系统" />
+    <title>炳丰农资 · 进销存台账</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23d3a23c'/%3E%3Cpath d='M16 24v-8m0 0c-4-4-8-4-11-2 1 4 5 7 11 6m0-4c4-4 8-4 11-2-1 4-5 7-11 6' fill='none' stroke='%23132a21' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <div class="sidebar-scrim" id="sidebarScrim"></div>
+      <aside class="sidebar" id="sidebar">
+        <div class="brand-block">
+          <div class="brand-mark" id="brandMark"></div>
+          <div>
+            <div class="brand-name">炳丰农资</div>
+            <div class="brand-subtitle">经营台账工作台</div>
+          </div>
+          <button class="icon-btn sidebar-close" id="sidebarClose" aria-label="关闭菜单"></button>
+        </div>
+
+        <div class="store-chip">
+          <div class="store-chip-icon" id="storeChipIcon"></div>
+          <div class="store-chip-text">
+            <strong>炳丰农资经营部</strong>
+            <span>本机数据 · 自动保存</span>
+          </div>
+        </div>
+
+        <nav class="nav-groups" id="mainNav" aria-label="主导航"></nav>
+
+        <div class="sidebar-footer">
+          <button class="settings-entry" data-page="settings">
+            <span class="settings-icon"></span>
+            <span>
+              <strong>系统设置</strong>
+              <small>备份与本地数据管理</small>
+            </span>
+            <span class="settings-arrow"></span>
+          </button>
+          <div class="storage-note">
+            <span class="status-dot"></span>
+            <span id="storageText">IndexedDB · 本机保存</span>
+          </div>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button class="icon-btn mobile-menu" id="mobileMenu" aria-label="打开菜单"></button>
+            <div class="breadcrumb">
+              <span>经营工作台</span>
+              <span class="breadcrumb-separator">/</span>
+              <strong id="breadcrumbCurrent">经营概览</strong>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <label class="global-search">
+              <span id="globalSearchIcon"></span>
+              <input id="globalSearch" type="search" placeholder="查客户、货品或品牌" autocomplete="off" />
+              <kbd>Enter</kbd>
+            </label>
+            <button class="date-chip" id="dateChip" type="button"></button>
+            <button class="icon-btn notification-btn" id="notificationBtn" aria-label="库存提醒">
+              <span class="notification-icon"></span>
+              <span class="notification-badge" id="notificationBadge">0</span>
+            </button>
+            <button class="profile-button" id="profileButton" aria-label="账户与设置">
+              <span class="profile-avatar">李</span>
+              <span class="profile-copy">
+                <strong>李老板</strong>
+                <small>管理员</small>
+              </span>
+              <span class="profile-chevron"></span>
+            </button>
+          </div>
+        </header>
+
+        <main class="main-content" id="mainContent">
+          <div class="page-loading">
+            <span class="loading-ring"></span>
+            <p>正在读取经营台账...</p>
+          </div>
+        </main>
+      </div>
+    </div>
+
+    <div class="modal-root" id="modalRoot"></div>
+    <div class="toast-root" id="toastRoot" aria-live="polite"></div>
+    <div class="lightbox" id="lightbox" hidden>
+      <button class="lightbox-close" id="lightboxClose" aria-label="关闭图片预览"></button>
+      <img id="lightboxImage" alt="凭证大图" />
+    </div>
+
+    <script src="./data-store.js" defer></script>
+    <script src="./app.js" defer></script>
+  </body>
+</html>
