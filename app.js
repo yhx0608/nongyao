@@ -2307,6 +2307,15 @@ function bindOcrPage() {
       acceptFiles(event.dataTransfer.files);
     });
   }
+  if (!state.ocr.processing) {
+    setTimeout(() => {
+      if (state.page === "ocr") {
+        window.StaticLedgerAPI.prepareOcr().catch(() => {
+          // 真正开始识别时会再次提示具体加载错误。
+        });
+      }
+    }, 250);
+  }
 }
 
 function openManualOcrModal() {
