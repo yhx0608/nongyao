@@ -22,7 +22,7 @@
 - 客户信息可单独删除，历史销售和还款流水继续保留用于查账。
 - 品牌信息删除前弹出二次确认，可自行选择是否同步删除关联进货和销售记录。
 - “清空全部测试数据”采用两步确认，必须在第二步输入“清空全部”才能执行，清空后不会自动恢复演示数据。
-- 单据图片上传、本机 OCR 识别、识别结果人工修改后保存。
+- 单据图片最多一次选择 9 张，浏览器本机 OCR 逐张识别并合并明细。
 - 浏览器内生成标准 Word `.docx` 台账，无需服务端。
 - 一键下载完整本地数据 JSON 备份，并支持从备份文件覆盖恢复。
 - 桌面端和手机端响应式界面。
@@ -34,6 +34,7 @@ index.html       页面入口
 styles.css       全站样式和移动端布局
 app.js           页面交互、业务表单和台账展示
 data-store.js    IndexedDB、自动归并、OCR、Word、备份导出与恢复
+ocr/             本机 OCR 组件、中文模型和第三方许可证
 LICENSE          MIT 开源协议
 README.md        部署与使用说明
 start.bat        Windows 直接打开网页
@@ -61,7 +62,7 @@ python -m http.server 8080
 2. 点击右上角 `+ → New repository`，新建一个公开仓库，例如 `bingfeng-agri-ledger`。
 3. 不需要添加 README、`.gitignore` 或 License，保持空仓库即可。
 4. 进入新仓库，点击 `Add file → Upload files`。
-5. 将本项目根目录下的 `index.html`、`styles.css`、`app.js`、`data-store.js`、`README.md`、`LICENSE` 和 `start.bat` 全部上传。必须确保 `index.html` 位于仓库根目录，不能多套一层文件夹。
+5. 将本项目根目录下的 `index.html`、`styles.css`、`app.js`、`data-store.js`、`README.md`、`LICENSE`、`start.bat` 以及整个 `ocr` 文件夹全部上传。必须确保 `index.html` 位于仓库根目录，不能多套一层文件夹。
 6. 在页面底部填写提交说明，例如“Initial static release”，点击 `Commit changes`。
 7. 进入仓库 `Settings → Pages`。
 8. 在 `Build and deployment` 的 `Source` 中选择 `Deploy from a branch`。
@@ -80,7 +81,7 @@ https://你的用户名.github.io/你的仓库名/
 
 ```powershell
 git init
-git add index.html styles.css app.js data-store.js README.md LICENSE start.bat
+git add index.html styles.css app.js data-store.js README.md LICENSE start.bat ocr
 git commit -m "Initial static release"
 git branch -M main
 git remote add origin https://github.com/你的用户名/你的仓库名.git
@@ -101,14 +102,17 @@ Cloudflare Pages、Netlify、Vercel 静态站点和普通 Nginx 静态目录均�
 
 ## 图片识别
 
-识单使用浏览器内 OCR：
+识单使用随网站一起部署的浏览器内 OCR：
 
 1. 优先调用浏览器自带 `TextDetector`（如果当前浏览器支持）。
-2. 不支持时，从 jsDelivr 加载开源 Tesseract.js WebAssembly 识别组件。
-3. 识别在当前浏览器中运行，单据照片不会上传到图片识别服务。
-4. 如果托管环境无法访问 jsDelivr，可使用“粘贴文字识别”，直接粘贴 OCR 文本后自动整理。
+2. 不支持时，使用 `ocr/vendor` 中的 Tesseract.js 和本地中文识别模型。
+3. 识别组件与模型由 GitHub Pages 同域加载，不再依赖境外 OCR CDN。
+4. 识别引擎在同一次打开的页面中复用，连续识别多张照片不会重复加载模型。
+5. 一次最多选择 9 张照片，系统按顺序识别并合并客户、日期和货品明细。
+6. 单据照片只在当前浏览器中处理，不会上传到识别服务。
+7. 如识别结果不理想，可使用“粘贴文字识别”直接校对并整理 OCR 文本。
 
-如需完全离线部署，可将 Tesseract.js、Worker 和中文语言包一起下载到仓库，并把 `data-store.js` 中的 CDN 地址改为本地相对路径。
+`ocr/` 中第三方组件的来源、许可证和版权说明见 `ocr/NOTICE.md`。
 
 ## 数据备份
 

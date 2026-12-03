@@ -13,8 +13,7 @@ const state = {
     debtOnly: false
   },
   ocr: {
-    file: null,
-    preview: "",
+    images: [],
     text: "",
     rows: [],
     warning: "",
@@ -81,7 +80,7 @@ const PAGE_META = {
   purchase: { title: "进货登记", subtitle: "登记供货单，系统自动规整品牌并计入实时库存。", icon: "arrowDown", nav: "进货登记" },
   sale: { title: "销售出货", subtitle: "现金或赊账一次录入，客户欠款与库存自动更新。", icon: "arrowUp", nav: "销售出货" },
   debts: { title: "欠款与还款", subtitle: "按客户查看累计赊账、已还金额与剩余欠款。", icon: "wallet", nav: "欠款管理" },
-  ocr: { title: "拍照识单录入", subtitle: "上传进货单、出货单或手写票据，识别后核对确认。", icon: "scan", nav: "识单录入" },
+  ocr: { title: "拍照识单录入", subtitle: "可一次上传多张进货单、出货单或手写票据，识别后合并核对。", icon: "scan", nav: "识单录入" },
   customers: { title: "客户台账", subtitle: "客户姓名、电话与历史账目自动归集。", icon: "users", nav: "客户台账" },
   brands: { title: "品牌与库存", subtitle: "同一品牌多写法自动合并，实时查看进销存。", icon: "tag", nav: "品牌台账" },
   records: { title: "流水查询", subtitle: "按日期、客户、品牌和结算方式检索全部经营记录。", icon: "search", nav: "记录查询" },
@@ -1416,38 +1415,50 @@ function renderRecordsPage() {
 
 function renderOcrPage() {
   const ocr = state.ocr;
+  const imageCount = ocr.images.length;
   return `
     ${renderPageHeader(
       "台账管理",
       PAGE_META.ocr.title,
       PAGE_META.ocr.subtitle,
       `<button class="button" data-action="reset-ocr">${icon("rotate", 15)}重新上传</button>
-       <button class="button primary" data-action="start-ocr" ${!ocr.preview || ocr.processing ? "disabled" : ""}>${icon("scan", 15)}${ocr.processing ? "识别中..." : "开始识别"}</button>`
+       <button class="button primary" data-action="start-ocr" ${!imageCount || ocr.processing ? "disabled" : ""}>${icon("scan", 15)}${ocr.processing ? "识别中..." : `开始识别${imageCount ? ` ${imageCount} 张` : ""}`}</button>`
     )}
     <div class="ocr-layout">
       <section class="card">
         <div class="card-header">
-          <div><h2 class="card-title with-icon">${icon("camera", 17)}单据照片</h2><p class="card-subtitle">拍照时尽量保持单据平整、文字完整、光线均匀</p></div>
-          <span class="tag">${icon("shield", 11)}本机识别</span>
+          <div><h2 class="card-title with-icon">${icon("camera", 17)}单据照片</h2><p class="card-subtitle">一次可选择多张，系统会逐张识别并合并明细</p></div>
+          <span class="tag">${icon("shield", 11)}${imageCount ? `已选 ${imageCount} 张` : "本机识别"}</span>
         </div>
         <div class="card-body">
-          ${ocr.preview ? `
-            <div class="ocr-preview">
-              <img src="${ocr.preview}" alt="待识别单据" />
-              <button class="button danger small ocr-preview-remove" data-action="reset-ocr">${icon("trash", 13)}移除</button>
+          ${imageCount ? `
+            <div class="ocr-photo-grid">
+              ${ocr.images.map((image, index) => `
+                <div class="ocr-photo-item">
+                  <img src="${image.dataUrl}" alt="第 ${index + 1} 张单据" />
+                  <span class="ocr-photo-index">${index + 1}</span>
+                  <button class="ocr-photo-remove" type="button" data-remove-ocr-image="${index}" aria-label="移除第 ${index + 1} 张">${icon("x", 12)}</button>
+                </div>
+              `).join("")}
+              <label class="ocr-add-tile">
+                <input type="file" accept="image/*" id="ocrFileInput" multiple />
+                <span>${icon("plus", 20)}</span>
+                <strong>继续添加</strong>
+                <small>最多 9 张</small>
+              </label>
             </div>
           ` : `
             <label class="ocr-dropzone" data-ocr-drop>
-              <input type="file" accept="image/*" id="ocrFileInput" />
+              <input type="file" accept="image/*" id="ocrFileInput" multiple />
               <div>
                 <span class="ocr-drop-icon">${icon("scan", 26)}</span>
-                <h3>拍照或拖入单据</h3>
-                <p>支持进货单、销售单、手写账单和付款票据。照片仅保存在本机，不会上传第三方。</p>
+                <h3>选择多张单据或拖入这里</h3>
+                <p>支持一次选择多张进货单、销售单、手写账单和付款票据。照片仅在本机识别，不会上传第三方。</p>
                 <span class="button amber">${icon("camera", 15)}选择照片或拍照</span>
               </div>
             </label>
           `}
-          ${ocr.preview || ocr.text ? `
+          ${imageCount || ocr.text ? `
             <div class="form-grid three mt-16">
               <label class="field">
                 <span class="field-label">识别单据类型</span>
@@ -1468,7 +1479,7 @@ function renderOcrPage() {
           ` : ""}
           <div class="helper-item mt-16">
             ${icon("shield", 14)}
-            <span>照片识别在浏览器本机运行，不会上传图片。若当前网络无法加载识别组件，也可粘贴单据文字后自动整理。</span>
+            <span>照片在本机识别且不会上传。首次使用需加载中文 OCR 模型，之后同一页面可复用引擎连续识别多张。</span>
             <button class="button small" type="button" data-action="manual-ocr">${icon("fileText", 13)}粘贴文字识别</button>
           </div>
         </div>
@@ -1543,7 +1554,8 @@ function parseOcrText(text) {
   const phoneMatch = normalized.match(/1[3-9]\d{9}/);
   const partyMatch = normalized.match(/(?:客户|姓名|收货人|供货商|供应商)[：:．.\s]*([^\s，,。．]{2,12})/);
   let rows = [];
-  const ignored = /(合计|总计|小计|金额大写|联系电话|地址|合计金额)/;
+  const ignored = /(合计|总计|小计|金额大写|合计金额)/;
+  const partyLine = /^(客户|供货商|供应商|姓名|收货人|联系电话|电话|日期|地址)[：:\s]/;
 
   // 表格型单据按“货品、数量、单价、金额”列区分别解析，适配 OCR 逐列返回文字。
   const productHeader = lines.findIndex(line => /^(货品|商品|品名|名称)$/.test(line.replace(/\s/g, "")));
@@ -1551,7 +1563,7 @@ function parseOcrText(text) {
   const priceHeader = lines.findIndex(line => /^(单价|售价)$/.test(line.replace(/\s/g, "")));
   const amountHeader = lines.findIndex(line => /^(金额|小计)$/.test(line.replace(/\s/g, "")));
   if ([productHeader, quantityHeader, priceHeader, amountHeader].every(index => index >= 0)) {
-    const productLines = lines.slice(productHeader + 1, quantityHeader).filter(line => !ignored.test(line));
+    const productLines = lines.slice(productHeader + 1, quantityHeader).filter(line => !ignored.test(line) && !partyLine.test(line));
     const quantityPart = lines.slice(quantityHeader + 1, priceHeader);
     const pricePart = lines.slice(priceHeader + 1, amountHeader);
     const amountPart = lines.slice(amountHeader + 1).filter(line => !ignored.test(line) && !/(合计|总计)/.test(line));
@@ -1560,7 +1572,7 @@ function parseOcrText(text) {
       return match ? Number(match[1]) : null;
     }).filter(value => value !== null);
     const quantities = quantityPart.map(line => {
-      const match = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/i);
+      const match = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)/i);
       return match ? { value: Number(match[1]), unit: match[2] } : null;
     }).filter(Boolean);
     const prices = parsePartNumbers(pricePart);
@@ -1594,10 +1606,10 @@ function parseOcrText(text) {
 
   const parsedTableRows = rows.length > 0;
   lines.forEach((line, index) => {
-    if (ignored.test(line) || line.length < 3) return;
+    if (ignored.test(line) || partyLine.test(line) || line.length < 3) return;
     if (parsedTableRows && ![productHeader, quantityHeader, priceHeader, amountHeader].includes(index)) return;
     const brandName = knownBrandNames.find(name => line.includes(name)) || "";
-    const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/i);
+    const unitMatch = line.match(/(\d+(?:\.\d+)?)\s*(袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)/i);
     const numbers = [...line.matchAll(/(?<![\d.])(\d+(?:\.\d{1,2})?)(?![\d.])/g)].map(match => Number(match[1]));
     if (!brandName && !/肥|药|种|剂|唑|醇|丹|磷|钾|菌|素|膜|肥|除草|杀虫|杀菌/.test(line)) return;
     let quantity = unitMatch ? Number(unitMatch[1]) : numbers.find(value => value > 0 && value < 1000 && Number.isInteger(value)) || 1;
@@ -1612,8 +1624,8 @@ function parseOcrText(text) {
     let productName = line
       .replace(/20\d{2}[年\/\-.]\d{1,2}[月\/\-.]\d{1,2}日?/g, "")
       .replace(/1[3-9]\d{9}/g, "")
-      .replace(/(?:单价|金额|数量|合计|小计)[：:\s]*\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)?/g, "")
-      .replace(/\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|kg|公斤)/gi, "")
+      .replace(/(?:单价|金额|数量|合计|小计)[：:\s]*\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)?/g, "")
+      .replace(/\d+(?:\.\d+)?\s*(?:元|袋|瓶|箱|件|包|桶|盒|只|挂|撼|扯|kg|公斤)/gi, "")
       .replace(brandName, "")
       .replace(/[x×*]\s*\d+(?:\.\d+)?/gi, "")
       .replace(/[：:，,|]/g, " ")
@@ -1681,13 +1693,15 @@ async function saveOcrRecord(type) {
   const date = document.getElementById("ocrDate")?.value || today();
   const party = document.getElementById("ocrParty")?.value.trim() || "识单录入";
   try {
-    let attachment = [];
-    if (state.ocr.preview) {
+    const attachments = [];
+    for (let index = 0; index < state.ocr.images.length; index += 1) {
+      const image = state.ocr.images[index];
+      const name = image.name || `识单-${index + 1}.jpg`;
       const upload = await api("/api/uploads", {
         method: "POST",
-        body: JSON.stringify({ dataUrl: state.ocr.preview, name: `识单-${Date.now()}.jpg` })
+        body: JSON.stringify({ dataUrl: image.dataUrl, name })
       });
-      attachment = [{ url: upload.url, name: `识单-${Date.now()}.jpg` }];
+      attachments.push({ url: upload.url, name });
     }
     if (effectiveType === "purchase") {
       for (const row of rows) {
@@ -1704,7 +1718,7 @@ async function saveOcrRecord(type) {
             unitPrice: row.unitPrice,
             total: row.amount,
             note: "通过单据识别录入",
-            attachments: attachment
+            attachments
           })
         });
       }
@@ -1726,12 +1740,12 @@ async function saveOcrRecord(type) {
             amount: row.amount
           })),
           note: "通过单据识别录入",
-          attachments: attachment
+          attachments
         })
       });
       toast("销售单已保存，可在记录查询中修改结算方式");
     }
-    state.ocr = { file: null, preview: "", text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
+    state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
     await loadSnapshot({ quiet: true });
   } catch (error) {
     toast(error.message, "error");
@@ -2158,30 +2172,78 @@ function bindRecordsPage() {
 }
 
 async function recognizeOcr() {
-  if (!state.ocr.preview) {
+  if (!state.ocr.images.length) {
     toast("请先上传单据照片", "error");
     return;
   }
   state.ocr.processing = true;
   renderCurrentPage();
+  let currentImage = 1;
+  const totalImages = state.ocr.images.length;
   const progressListener = event => {
     const text = document.getElementById("ocrProgressText");
     if (!text) return;
     const percent = Math.round((event.detail?.progress || 0) * 100);
-    text.textContent = `${event.detail?.status || "正在识别单据"}${percent ? ` · ${percent}%` : ""}`;
+    text.textContent = `第 ${currentImage}/${totalImages} 张 · ${event.detail?.status || "正在识别"}${percent ? ` · ${percent}%` : ""}`;
   };
   window.addEventListener("ocr-progress", progressListener);
   try {
-    const response = await api("/api/ocr", {
-      method: "POST",
-      body: JSON.stringify({ dataUrl: state.ocr.preview })
+    const statusText = document.getElementById("ocrProgressText");
+    if (statusText) statusText.textContent = "正在准备本地中文识别引擎...";
+    await window.StaticLedgerAPI.prepareOcr();
+    const textBlocks = [];
+    const combinedRows = [];
+    const warnings = [];
+    let detectedDate = "";
+    let detectedParty = "";
+    let detectedType = "purchase";
+    let failedCount = 0;
+    for (let index = 0; index < totalImages; index += 1) {
+      currentImage = index + 1;
+      const image = state.ocr.images[index];
+      const progressText = document.getElementById("ocrProgressText");
+      if (progressText) progressText.textContent = `正在处理第 ${currentImage}/${totalImages} 张照片...`;
+      try {
+        const response = await api("/api/ocr", {
+          method: "POST",
+          body: JSON.stringify({ dataUrl: image.dataUrl })
+        });
+        const parsed = parseOcrText(response.text);
+        textBlocks.push(`【第 ${currentImage} 张】\n${response.text}`);
+        combinedRows.push(...parsed.rows);
+        if (!detectedDate && parsed.date) detectedDate = parsed.date;
+        if (!detectedParty && parsed.party) detectedParty = parsed.party;
+        if (parsed.documentType === "sale") detectedType = "sale";
+        if (response.warning) warnings.push(`第 ${currentImage} 张：${response.warning}`);
+      } catch (error) {
+        failedCount += 1;
+        warnings.push(`第 ${currentImage} 张识别失败：${error.message}`);
+      }
+    }
+    const uniqueRows = [];
+    const seen = new Set();
+    combinedRows.forEach(row => {
+      const key = `${row.productName}|${row.brandName}|${row.quantity}|${row.amount}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueRows.push(row);
+      }
     });
-    const parsed = parseOcrText(response.text);
     state.ocr.processing = false;
-    state.ocr.warning = response.warning || "";
-    fillOcrPreviewFromParsed(parsed);
+    state.ocr.text = textBlocks.join("\n\n");
+    state.ocr.rows = uniqueRows;
+    state.ocr.date = detectedDate || today();
+    state.ocr.party = detectedParty;
+    state.ocr.documentType = detectedType;
+    state.ocr.warning = warnings.join("；");
     renderCurrentPage();
-    if (!parsed.rows.length) toast("未提取到有效明细，请调整照片后重试", "error");
+    if (!uniqueRows.length) {
+      toast("未提取到有效明细，请提高照片清晰度后重试", "error");
+    } else if (failedCount) {
+      toast(`已识别 ${totalImages - failedCount}/${totalImages} 张，提取 ${uniqueRows.length} 条货品`, "success");
+    } else {
+      toast(`已完成 ${totalImages} 张照片识别，提取 ${uniqueRows.length} 条货品`);
+    }
   } catch (error) {
     state.ocr.processing = false;
     renderCurrentPage();
@@ -2194,20 +2256,45 @@ async function recognizeOcr() {
 function bindOcrPage() {
   const input = document.getElementById("ocrFileInput");
   const drop = document.querySelector("[data-ocr-drop]");
-  const acceptFile = file => {
-    if (!file || !file.type.startsWith("image/")) return;
+  const readFile = file => new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      state.ocr.preview = reader.result;
-      state.ocr.file = file;
-      state.ocr.text = "";
-      state.ocr.rows = [];
-      state.ocr.warning = "";
-      renderCurrentPage();
-    };
+    reader.onerror = () => reject(new Error("照片读取失败"));
+    reader.onload = () => resolve({
+      dataUrl: reader.result,
+      name: file.name || `识单-${Date.now()}.jpg`
+    });
     reader.readAsDataURL(file);
+  });
+  const acceptFiles = async fileList => {
+    const files = [...(fileList || [])].filter(file => file.type.startsWith("image/"));
+    if (!files.length) return;
+    const remaining = Math.max(0, 9 - state.ocr.images.length);
+    if (!remaining) {
+      toast("一次最多添加 9 张单据照片", "error");
+      return;
+    }
+    const selected = files.slice(0, remaining);
+    if (files.length > remaining) toast(`最多保留 9 张，本次只添加前 ${remaining} 张`, "error");
+    const images = [];
+    for (const file of selected) {
+      try {
+        images.push(await readFile(file));
+      } catch {
+        // 单张读取失败时继续处理其他照片。
+      }
+    }
+    state.ocr.images.push(...images);
+    state.ocr.text = "";
+    state.ocr.rows = [];
+    state.ocr.warning = "";
+    state.ocr.date = "";
+    state.ocr.party = "";
+    renderCurrentPage();
+    window.StaticLedgerAPI.prepareOcr().catch(() => {
+      // 真正开始识别时会再次提示具体加载错误。
+    });
   };
-  input?.addEventListener("change", () => acceptFile(input.files[0]));
+  input?.addEventListener("change", () => acceptFiles(input.files));
   if (drop) {
     drop.addEventListener("dragover", event => {
       event.preventDefault();
@@ -2217,7 +2304,7 @@ function bindOcrPage() {
     drop.addEventListener("drop", event => {
       event.preventDefault();
       drop.classList.remove("dragover");
-      acceptFile(event.dataTransfer.files[0]);
+      acceptFiles(event.dataTransfer.files);
     });
   }
 }
@@ -2925,6 +3012,18 @@ function bindGlobalEvents() {
       return;
     }
 
+    const removeOcrImage = event.target.closest("[data-remove-ocr-image]");
+    if (removeOcrImage) {
+      state.ocr.images.splice(Number(removeOcrImage.dataset.removeOcrImage), 1);
+      state.ocr.text = "";
+      state.ocr.rows = [];
+      state.ocr.warning = "";
+      state.ocr.date = "";
+      state.ocr.party = "";
+      renderCurrentPage();
+      return;
+    }
+
     const deleteCustomerButton = event.target.closest("[data-delete-customer]");
     if (deleteCustomerButton) {
       event.stopPropagation();
@@ -3020,7 +3119,7 @@ function bindGlobalEvents() {
     } else if (action === "focus-record-search") {
       document.querySelector('#recordFilterForm [name="keyword"]')?.focus();
     } else if (action === "reset-ocr") {
-      state.ocr = { file: null, preview: "", text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
+      state.ocr = { images: [], text: "", rows: [], warning: "", processing: false, date: "", party: "", documentType: "purchase" };
       renderCurrentPage();
     } else if (action === "start-ocr") {
       recognizeOcr();

@@ -1945,6 +1945,97 @@ svg {
   height: 310px;
 }
 
+.ocr-photo-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ocr-photo-item {
+  position: relative;
+  min-height: 145px;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+
+.ocr-photo-item img {
+  width: 100%;
+  height: 145px;
+  object-fit: contain;
+  background: #f5f7f2;
+}
+
+.ocr-photo-index {
+  position: absolute;
+  top: 7px;
+  left: 7px;
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 800;
+  background: rgba(25, 56, 42, 0.82);
+  border-radius: 50%;
+}
+
+.ocr-photo-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+  place-items: center;
+  color: #fff;
+  background: rgba(169, 79, 50, 0.9);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.ocr-add-tile {
+  position: relative;
+  display: grid;
+  min-height: 145px;
+  place-items: center;
+  align-content: center;
+  gap: 3px;
+  color: var(--ink-muted);
+  text-align: center;
+  background: #fbfcf8;
+  border: 1px dashed var(--line-strong);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.ocr-add-tile:hover {
+  color: var(--forest-700);
+  background: var(--sage-50);
+  border-color: var(--forest-600);
+}
+
+.ocr-add-tile input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.ocr-add-tile strong {
+  color: var(--ink-soft);
+  font-size: 11px;
+}
+
+.ocr-add-tile small {
+  font-size: 9px;
+}
+
 .ocr-preview img {
   width: 100%;
   height: 100%;
@@ -2812,5 +2903,9 @@ svg {
 
   .timeline-item::before {
     left: 64px;
+  }
+
+  .ocr-photo-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

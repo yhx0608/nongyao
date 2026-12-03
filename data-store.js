@@ -1016,6 +1016,81 @@
     };
   }
 
+  let ocrWorkerPromise = null;
+
+  function optimizeOcrImage(dataUrl) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onerror = () => reject(new Error("照片解析失败"));
+      image.onload = () => {
+        const maxDimension = 2600;
+        const scale = Math.min(1, maxDimension / Math.max(image.width, image.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(image.width * scale));
+        canvas.height = Math.max(1, Math.round(image.height * scale));
+        const context = canvas.getContext("2d", { alpha: false });
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.92));
+      };
+      image.src = dataUrl;
+    });
+  }
+
+  async function getOcrWorker() {
+    if (ocrWorkerPromise) return ocrWorkerPromise;
+    ocrWorkerPromise = (async () => {
+      const logger = progress => {
+        window.dispatchEvent(new CustomEvent("ocr-progress", {
+          detail: {
+            status: progress.status || "正在识别",
+            progress: Number(progress.progress || 0)
+          }
+        }));
+      };
+      const createWorker = async config => {
+        const module = await import(config.moduleUrl);
+        const tesseract = module.default || module;
+        if (typeof tesseract.createWorker !== "function") {
+          throw new Error("OCR 模块导出格式不正确");
+        }
+        return tesseract.createWorker("chi_sim", tesseract.OEM?.LSTM_ONLY ?? 1, {
+          workerPath: config.workerPath,
+          corePath: config.corePath,
+          langPath: config.langPath,
+          logger
+        });
+      };
+      if (window.location.protocol !== "file:") {
+        try {
+          return await createWorker({
+            moduleUrl: new URL("./ocr/vendor/tesseract.esm.min.js", document.baseURI).href,
+            workerPath: new URL("./ocr/vendor/worker.min.js", document.baseURI).href,
+            corePath: new URL("./ocr/vendor", document.baseURI).href,
+            langPath: new URL("./ocr/lang", document.baseURI).href
+          });
+        } catch {
+          // 静态资源不完整时回退到 CDN，避免整项识单功能不可用。
+        }
+      }
+      return createWorker({
+        moduleUrl: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
+        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+        langPath: "https://tessdata.projectnaptha.com/4.0.0_fast"
+      });
+    })().catch(error => {
+      ocrWorkerPromise = null;
+      throw error;
+    });
+    return ocrWorkerPromise;
+  }
+
+  async function prepareOcr() {
+    return getOcrWorker();
+  }
+
   async function runOcr(dataUrl) {
     if ("TextDetector" in window) {
       try {
@@ -1033,26 +1108,9 @@
       }
     }
     try {
-      const module = await import("https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js");
-      const tesseract = module.default || module;
-      if (typeof tesseract.createWorker !== "function") {
-        throw new Error("OCR 模块导出格式不正确");
-      }
-      const worker = await tesseract.createWorker("chi_sim", tesseract.OEM?.LSTM_ONLY ?? 1, {
-        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
-        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1/",
-        langPath: "https://tessdata.projectnaptha.com/4.0.0",
-        logger: progress => {
-          window.dispatchEvent(new CustomEvent("ocr-progress", {
-            detail: {
-              status: progress.status || "正在识别",
-              progress: Number(progress.progress || 0)
-            }
-          }));
-        }
-      });
-      const result = await worker.recognize(dataUrl);
-      await worker.terminate();
+      const worker = await getOcrWorker();
+      const optimizedImage = await optimizeOcrImage(dataUrl);
+      const result = await worker.recognize(optimizedImage);
       const text = result?.data?.text || "";
       return {
         text,
@@ -1774,6 +1832,7 @@
   window.StaticLedgerAPI = {
     request,
     initialize,
+    prepareOcr,
     downloadWord,
     downloadBackup,
     importBackup,
