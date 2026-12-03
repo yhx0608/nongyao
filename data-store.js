@@ -1062,24 +1062,23 @@
           logger
         });
       };
-      if (window.location.protocol !== "file:") {
-        try {
-          return await createWorker({
-            moduleUrl: new URL("./ocr/vendor/tesseract.esm.min.js", document.baseURI).href,
-            workerPath: new URL("./ocr/vendor/worker.min.js", document.baseURI).href,
-            corePath: new URL("./ocr/vendor", document.baseURI).href,
-            langPath: new URL("./ocr/lang", document.baseURI).href
-          });
-        } catch {
-          // 静态资源不完整时回退到 CDN，避免整项识单功能不可用。
-        }
+      try {
+        return await createWorker({
+          moduleUrl: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
+          workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
+          corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
+          langPath: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int"
+        });
+      } catch {
+        if (window.location.protocol === "file:") throw new Error("本地 OCR 组件加载失败");
+        // CDN 不可用时改用同域静态 OCR 资源。
+        return createWorker({
+          moduleUrl: new URL("./ocr/vendor/tesseract.esm.min.js", document.baseURI).href,
+          workerPath: new URL("./ocr/vendor/worker.min.js", document.baseURI).href,
+          corePath: new URL("./ocr/vendor", document.baseURI).href,
+          langPath: new URL("./ocr/lang", document.baseURI).href
+        });
       }
-      return createWorker({
-        moduleUrl: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.esm.min.js",
-        workerPath: "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/worker.min.js",
-        corePath: "https://cdn.jsdelivr.net/npm/tesseract.js-core@5.1.1",
-        langPath: "https://tessdata.projectnaptha.com/4.0.0_fast"
-      });
     })().catch(error => {
       ocrWorkerPromise = null;
       throw error;

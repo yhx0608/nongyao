@@ -102,11 +102,11 @@ Cloudflare Pages、Netlify、Vercel 静态站点和普通 Nginx 静态目录均�
 
 ## 图片识别
 
-识单使用随网站一起部署的浏览器内 OCR：
+识单使用浏览器内 OCR：
 
 1. 优先调用浏览器自带 `TextDetector`（如果当前浏览器支持）。
-2. 不支持时，使用 `ocr/vendor` 中的 Tesseract.js 和本地中文识别模型。
-3. 识别组件与模型由 GitHub Pages 同域加载，不再依赖境外 OCR CDN。
+2. 不支持时，优先从 jsDelivr 加载 Tesseract.js、WebAssembly 核心和约 1.7MB 的中文快速模型。
+3. CDN 不可用时，自动切换到仓库 `ocr/vendor` 与 `ocr/lang` 中的同域静态资源。
 4. 识别引擎在同一次打开的页面中复用，连续识别多张照片不会重复加载模型。
 5. 一次最多选择 9 张照片，系统按顺序识别并合并客户、日期和货品明细。
 6. 单据照片只在当前浏览器中处理，不会上传到识别服务。
